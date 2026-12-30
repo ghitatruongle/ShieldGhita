@@ -358,6 +358,27 @@ export struct PentestFindingItem {
     recommendation: string,
 }
 
+export struct WifiFindingItem {
+    severity: string,
+    kind: string,
+    ssid: string,
+    bssid: string,
+    detail: string,
+}
+
+export struct RadioDeviceItem {
+    name: string,
+    instance-id: string,
+    status: string,
+}
+
+export struct RadioStationItem {
+    label: string,
+    detail: string,
+    url: string,
+    freq: int,
+}
+
 export struct PersistenceItem {
     source: string,
     name: string,

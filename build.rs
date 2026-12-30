@@ -9,6 +9,7 @@ fn main() {
     println!("cargo:rerun-if-changed=ui/vulnscan.slint");
     println!("cargo:rerun-if-changed=ui/vault.slint");
     println!("cargo:rerun-if-changed=ui/pentest.slint");
+    println!("cargo:rerun-if-changed=ui/radio.slint");
     println!("cargo:rerun-if-changed=ui/hardening.slint");
     println!("cargo:rerun-if-changed=ui/chrome.slint");
     println!("cargo:rerun-if-changed=ui/tabs/admin_suite.slint");

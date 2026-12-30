@@ -379,6 +379,7 @@ pub(super) mod protection;
 pub(super) mod ram;
 pub(super) mod settings;
 pub(super) mod vault;
+pub(super) mod wireless;
 
 pub fn register(ui: &crate::AppWindow, state: &Arc<AppState>) {
     protection::register(ui, state);
@@ -390,6 +391,7 @@ pub fn register(ui: &crate::AppWindow, state: &Arc<AppState>) {
     antivirus::register(ui, state);
     hardening::register(ui, state);
     vault::register(ui, state);
+    wireless::register(ui, state);
 }
 #[cfg(test)]
 mod quarantine_tests {

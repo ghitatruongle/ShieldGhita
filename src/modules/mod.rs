@@ -10,7 +10,9 @@ pub mod i18n;
 pub mod logger;
 pub mod monitor;
 pub mod paths;
+pub mod pentest;
 pub mod perf;
+pub mod radio;
 pub mod rammap;
 pub mod security;
 pub mod service;
@@ -19,6 +21,7 @@ pub mod stats;
 pub mod system;
 pub mod update_check;
 pub mod vault;
+pub mod wireless;
 
 macro_rules! declare_admin_module {
     () => {

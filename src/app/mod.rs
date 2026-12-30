@@ -35,6 +35,8 @@ pub struct AppState {
     pub toast_gen: Arc<AtomicU64>,
     pub location_scan_cancel: Arc<AtomicBool>,
     pub realtime_guard: Arc<crate::modules::security::realtime_guard::RealtimeGuard>,
+    pub radio: Arc<std::sync::Mutex<crate::modules::radio::RadioSession>>,
+    pub audio: crate::modules::radio::output::AudioHandle,
     #[cfg(feature = "admin")]
     pub local_manager: Arc<crate::modules::local::LocalManager>,
 }
@@ -148,6 +150,10 @@ impl AppState {
             toast_gen: Arc::new(AtomicU64::new(0)),
             location_scan_cancel: Arc::new(AtomicBool::new(false)),
             realtime_guard,
+            radio: Arc::new(std::sync::Mutex::new(
+                crate::modules::radio::RadioSession::new(),
+            )),
+            audio: crate::modules::radio::output::AudioHandle::spawn(),
             #[cfg(feature = "admin")]
             local_manager,
         });

@@ -4,7 +4,7 @@
 
 **Master Internet Controller & Ultra-Fast Network Security Shield for Windows**
 
-[![Version](https://img.shields.io/badge/version-0.1.5--alpha3-blue.svg)](https://github.com/ghitatruongle/ShieldGhita)
+[![Version](https://img.shields.io/badge/version-0.1.5--beta1-blue.svg)](https://github.com/ghitatruongle/ShieldGhita)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](https://microsoft.com)
 
@@ -108,12 +108,28 @@
 - **8 safety patches**: SMBv1 off, RDP Network Level Authentication, LSA PPL, UAC, AutoRun, RestrictAnonymous, LLMNR off, mDNS off — against WannaCry-style worms, credential theft and LAN name-capture.
 - **Every fix is reversible**: the previous registry value is backed up to `hardening_backup.json` before each apply, and one-click rollback restores it exactly (including values that did not exist before).
 
+### 15. Wireless — Wi-Fi Security Audit 📡 (new in 0.1.5-beta1, previously Admin-only)
+- **Probability-ordered auditing**: lists every visible AP with real BSSID, channel (2.4/5/6 GHz) and RSSI, read from the Windows WLAN API instead of parsing localized `netsh` text — works on any system language.
+- **Security per BSSID**: authentication and cipher are decoded from the AP's RSN/WPA information elements, so two APs sharing one SSID but offering different security show separately.
+- **Stored-key audit**: scores saved Wi-Fi profiles, flags weak keys, and detects one passphrase reused across several networks.
+- **Default-credential audit** on LAN hosts (HTTP Basic) and **TLS certificate audit** (expiry, protocol version, SHA-256 fingerprint), with a local HTML report.
+- **PSK probing** with a kill switch and a per-attempt audit log. Every attempt builds a throwaway profile named `SGWIFI-<hex>` (never the real SSID), deletes only profiles carrying that prefix, restores the network you were connected to, and waits out a 10-minute cooldown between rounds.
+- ⚠️ **Honest scope**: probing only works against networks you already saved or that are visible around this machine. Testing a *foreign* AP requires enabling an explicit switch with a two-step confirmation. WPA3/PMKID capture and handshake cracking need monitor mode + a special driver — **not included**.
+
+### 16. Radio — RF scanning & station listening 📻 (new in 0.1.5-beta1)
+- **SDR detection** over PnP (RTL2832/RTL2838/Bulk-In interface): finds the dongle and reports its status; connection is made through the `rtl_tcp` protocol (5-byte command frames, `RTL0` header) so the DSP never touches the USB driver directly.
+- **FM band scan 87.5–108 MHz** in 100 kHz steps by relative power, peaks kept 300 kHz apart, capped at 12 stations and sorted strongest-first.
+- **Real demodulation**: 8-bit IQ → complex baseband → phase discriminator → 65-tap sinc decimator (1.2 MS/s → 48 kHz) → 50 µs de-emphasis → DC block → WASAPI playback.
+- **Internet radio fallback** via radio-browser.info when no dongle is attached, decoded with symphonia from a live, non-seekable HTTP stream.
+- ⚠️ Own thread owns the audio device — the UI only holds a command channel, so the WASAPI sink never crosses threads. `rtl_tcp` must already be running (`rtl_sdr -a 127.0.0.1 -p 1234` or the bundled taskbar equivalent).
+
+
 ---
 
 ## Installation & Getting Started
 
 ### 1. Pre-built Setup Installer
-- Download `ShieldGhita_Setup_v0.1.5-alpha3.exe` and execute with **Administrator** privileges.
+- Download `ShieldGhita_Setup_v0.1.5-beta1.exe` and execute with **Administrator** privileges.
 - The installer itself runs in English, Tiếng Việt or 简体中文, sets the application language to match (switch to Русский from in-app settings), automatically terminates running instances, cleanly uninstalls previous versions, and deploys the new release safely.
 
 ### 2. Build From Source (For Developers)
@@ -237,12 +253,28 @@ cargo run --release
 - **8 bản vá an toàn**: tắt SMBv1, bật RDP Network Level Authentication, LSA PPL, UAC, AutoRun, RestrictAnonymous, tắt LLMNR, tắt mDNS — chống sâu kiểu WannaCry, đánh cắp credential và bắt tên miền cục bộ.
 - **Mọi bản vá đều hoàn tác được**: giá trị registry cũ được backup vào `hardening_backup.json` trước khi áp dụng, rollback một chạm khôi phục chính xác (kể cả giá trị chưa từng tồn tại).
 
+### 15. Không dây — Kiểm toán an ninh Wi-Fi 📡 (mới trong 0.1.5-beta1, trước đây chỉ có ở bản Admin)
+- **Dò AP theo thứ tự xác suất**: liệt kê mọi AP đang phát kèm BSSID thật, kênh (2,4/5/6 GHz) và RSSI, đọc trực tiếp từ WLAN API của Windows thay vì bóc chữ `netsh` đã bản địa hóa — máy để ngôn ngữ nào cũng chạy.
+- **Bảo mật theo từng BSSID**: thuật toán xác thực và mã hóa được giải mã từ information element RSN/WPA của AP, nên hai AP cùng SSID nhưng khác bảo mật hiện thành hai dòng riêng.
+- **Kiểm toán khóa đã lưu**: chấm điểm profile Wi-Fi đã lưu, đánh dấu khóa yếu, phát hiện một mật khẩu bị dùng lại cho nhiều mạng.
+- **Kiểm toán mật khẩu mặc định** trên host trong LAN (HTTP Basic) và **kiểm toán chứng chỉ TLS** (hạn, phiên bản giao thức, fingerprint SHA-256), kèm báo cáo HTML lưu tại máy.
+- **Thử PSK** có kill switch và audit từng lần thử. Mỗi lần thử tạo profile tạm tên riêng `SGWIFI-<hex>` (không bao giờ trùng SSID thật), chỉ xóa profile mang đúng tiền tố đó, khôi phục lại mạng đang kết nối và nghỉ 10 phút giữa hai lượt.
+- ⚠️ **Phạm vi trung thực**: chỉ thử được trên mạng bạn đã lưu hoặc đang thấy quanh máy. Thử trên AP **lạ** phải bật một công tắc riêng với xác nhận hai bước. Bắt PMKID/bắt tay WPA và phá khóa cần monitor mode + driver riêng — **không có trong bản này**.
+
+### 16. Radio — Dò sóng vô tuyến & nghe đài 📻 (mới trong 0.1.5-beta1)
+- **Nhận diện SDR** qua PnP (RTL2832/RTL2838/Bulk-In interface): tìm thiết bị và báo trạng thái; kết nối qua giao thức `rtl_tcp` (khung lệnh 5 byte, header `RTL0`) nên phần DSP không đụng trực tiếp driver USB.
+- **Quét băng FM 87.5–108 MHz** bước 100 kHz theo công suất tương đối, giữ đỉnh cách nhau 300 kHz, tối đa 12 đài, xếp mạnh trước.
+- **Giải điều chế thật**: IQ 8-bit → baseband phức → phân biệt pha → bộ decimate sinc 65 tap (1,2 MS/s → 48 kHz) → de-emphasis 50 µs → chặn DC → phát qua WASAPI.
+- **Nghe đài Internet** qua radio-browser.info khi không có thiết bị, giải mã symphonia từ luồng HTTP sống không seek được.
+- ⚠️ Thiết bị âm thanh nằm trọn trong một thread riêng — UI chỉ giữ kênh lệnh, sink WASAPI không bao giờ đi qua thread khác. `rtl_tcp` phải chạy sẵn (`rtl_sdr -a 127.0.0.1 -p 1234` hoặc tiện ích tương đương).
+
+
 ---
 
 ## Hướng dẫn cài đặt & Sử dụng
 
 ### 1. Cài đặt nhanh qua bộ Setup
-- Tải tệp cài đặt `ShieldGhita_Setup_v0.1.5-alpha3.exe` và chạy với quyền **Administrator**.
+- Tải tệp cài đặt `ShieldGhita_Setup_v0.1.5-beta1.exe` và chạy với quyền **Administrator**.
 - Trình cài đặt hỗ trợ tiếng Việt / English / 简体中文, đặt ngôn ngữ ứng dụng theo lựa chọn đó (đổi sang Русский ngay trong app), tự động dừng ứng dụng cũ, dọn sạch phiên bản trước và cập nhật phiên bản mới một cách an toàn.
 
 ### 2. Chạy từ mã nguồn (Dành cho Developer)

@@ -6,7 +6,8 @@ import {
     PingResultItem, NetworkHealthReport,
     RamProcessItem, FileScanFindingItem, FileScanResult, LocationThreatItem,
     AdStatItem, ClientRuleItem, VulnFindingItem, QuarantineItem,
-    WifiNetworkItem, PentestFindingItem, PersistenceItem,
+    WifiNetworkItem, PentestFindingItem, WifiFindingItem, PersistenceItem,
+    RadioDeviceItem, RadioStationItem,
 } from "common.slint";
 import { TabButton, StatCard, Spinner } from "widgets.slint";
 import { RamMapTab } from "rammap.slint";
@@ -16,6 +17,7 @@ import { AntivirusTab } from "antivirus.slint";
 import { VulnScanTab } from "vulnscan.slint";
 import { VaultTab } from "vault.slint";
 import { PentestTab } from "pentest.slint";
+import { RadioTab } from "radio.slint";
 import { HardeningTab } from "hardening.slint";
 
 export { I18n }
@@ -25,7 +27,8 @@ export { AttackHistoryItem, CameraItem, BehaviorProfileItem, DnsBenchmarkItem }
 export { PingResultItem, NetworkHealthReport, RamProcessItem, FileScanFindingItem, FileScanResult }
 export { LocationThreatItem }
 export { AdStatItem, ClientRuleItem, VulnFindingItem, QuarantineItem }
-export { WifiNetworkItem, PentestFindingItem, PersistenceItem }
+export { WifiNetworkItem, PentestFindingItem, WifiFindingItem, PersistenceItem }
+export { RadioDeviceItem, RadioStationItem }
 
 import { HeaderBar, TabBar } from "chrome.slint";
 import { OnboardingOverlay, ToastPane, UpdateBanner, ServiceBanner } from "tabs/overlays.slint";
@@ -284,6 +287,37 @@ export component AppWindow inherits Window {
     callback wifi-audit-scan();
     callback wifi-audit-weak-psk();
     callback pentest-kill-switch();
+
+    in-out property <[WifiFindingItem]> wifi-findings;
+    in-out property <string> wifi-probe-ssid: "";
+    in-out property <string> wifi-probe-status: "";
+    in-out property <bool> wifi-probe-busy: false;
+    in-out property <bool> wifi-probe-allow-unknown: false;
+    in-out property <bool> wifi-allow-modal-open: false;
+    callback wifi-recon-scan();
+    callback wifi-probe-run();
+    callback wifi-probe-cancel();
+    callback wifi-probe-allow-unknown-toggled(bool);
+    callback wifi-probe-allow-unknown-confirm(bool);
+
+    in-out property <string> radio-host: "127.0.0.1";
+    in-out property <int> radio-port: 1234;
+    in-out property <int> radio-volume-value: 70;
+    in-out property <string> radio-country: "VN";
+    in-out property <string> radio-status: "";
+    in-out property <bool> radio-busy: false;
+    in-out property <bool> radio-playing: false;
+    in-out property <[RadioDeviceItem]> radio-devices;
+    in-out property <[RadioStationItem]> radio-stations;
+    in-out property <[RadioStationItem]> radio-peaks;
+    callback radio-detect();
+    callback radio-connect(string, int);
+    callback radio-scan-band();
+    callback radio-tune(int);
+    callback radio-stop();
+    callback radio-internet-search(string);
+    callback radio-internet-play(string);
+    callback radio-volume-set(int);
 
     in-out property <bool> harden-busy: false;
     in-out property <string> harden-status: "";
@@ -880,7 +914,9 @@ export component AppWindow inherits Window {
                 y: 0;
                 width: 100%;
                 height: 100%;
-                visible: root.is-admin-edition && root.active-tab == 13;
+                visible: root.active-tab == 13;
+                opacity: root.active-tab == 13 ? 1.0 : 0.0;
+                animate opacity { duration: 120ms; }
 
                 PentestTab {
                     pentest-ip <=> root.pentest-ip;
@@ -895,6 +931,17 @@ export component AppWindow inherits Window {
                     wifi-audit-scan => { root.wifi-audit-scan(); }
                     wifi-audit-weak-psk => { root.wifi-audit-weak-psk(); }
                     kill-switch => { root.pentest-kill-switch(); }
+                    wifi-findings <=> root.wifi-findings;
+                    wifi-probe-ssid <=> root.wifi-probe-ssid;
+                    wifi-probe-status <=> root.wifi-probe-status;
+                    wifi-probe-busy <=> root.wifi-probe-busy;
+                    wifi-probe-allow-unknown <=> root.wifi-probe-allow-unknown;
+                    wifi-allow-modal-open <=> root.wifi-allow-modal-open;
+                    wifi-recon-scan => { root.wifi-recon-scan(); }
+                    wifi-probe-run => { root.wifi-probe-run(); }
+                    wifi-probe-cancel => { root.wifi-probe-cancel(); }
+                    wifi-probe-allow-unknown-toggled(v) => { root.wifi-probe-allow-unknown-toggled(v); }
+                    wifi-probe-allow-unknown-confirm(v) => { root.wifi-probe-allow-unknown-confirm(v); }
                 }
             }
 
@@ -919,6 +966,37 @@ export component AppWindow inherits Window {
                     harden-selfhash => { root.harden-selfhash(); }
                     harden-fix(s) => { root.harden-fix(s); }
                     harden-rollback(s) => { root.harden-rollback(s); }
+                }
+            }
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                visible: root.active-tab == 15;
+                opacity: root.active-tab == 15 ? 1.0 : 0.0;
+                animate opacity { duration: 120ms; }
+
+                RadioTab {
+                    radio-host <=> root.radio-host;
+                    radio-port <=> root.radio-port;
+                    radio-volume-value: root.radio-volume-value;
+                    radio-country <=> root.radio-country;
+                    radio-status <=> root.radio-status;
+                    radio-busy <=> root.radio-busy;
+                    radio-playing <=> root.radio-playing;
+                    radio-devices <=> root.radio-devices;
+                    radio-stations <=> root.radio-stations;
+                    radio-peaks <=> root.radio-peaks;
+                    radio-detect => { root.radio-detect(); }
+                    radio-connect(host, port) => { root.radio-connect(host, port); }
+                    radio-scan-band => { root.radio-scan-band(); }
+                    radio-tune(freq) => { root.radio-tune(freq); }
+                    radio-stop => { root.radio-stop(); }
+                    radio-internet-search(country) => { root.radio-internet-search(country); }
+                    radio-internet-play(url) => { root.radio-internet-play(url); }
+                    radio-volume-set(value) => { root.radio-volume-set(value); }
                 }
             }
         }

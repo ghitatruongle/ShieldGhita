@@ -1,11 +1,12 @@
 [package]
 name = "shield_ghita"
-version = "0.1.5-alpha3"
+version = "0.1.5-beta1"
 edition = "2021"
 [features]
 default = []
-# Track 4: argon2 is no longer admin-gated — Vault (public edition) uses it as KDF.
-admin = ["dep:rcgen", "dep:tokio-rustls", "dep:qrcode"]
+# Track 4 (0.1.5-beta1): tokio-rustls is a normal dependency — the TlsAudit
+# engine lives in the public edition now. rcgen stays admin-only (panel certs).
+admin = ["dep:rcgen", "dep:qrcode"]
 [dependencies]
 slint = { version = "1.17", features = ["raw-window-handle-06"] }
 # Needed to extract the Win32 HWND from slint::Window so the pick-file dialog
@@ -34,9 +35,12 @@ argon2 = "0.5"
 # Admin Edition panel HTTPS only (feature-gated: never compiled into public builds).
 # ring provider matches the one reqwest/hyper-rustls already use in this tree.
 rcgen = { version = "0.13", optional = true, default-features = false, features = ["ring"] }
-tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
+# Public edition since 0.1.5-beta1: the TLS audit engine ships with every build.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # QR of the LAN panel URL for the Admin tab (pure-Rust, no image/svg features needed).
 qrcode = { version = "0.14", optional = true, default-features = false }
+# Track 5 (0.1.5-beta1): FM audio playback for the Radio tab (WASAPI via cpal).
+rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-aac", "symphonia-isomp4"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
@@ -66,6 +70,8 @@ windows-service = "0.7"
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.17.1"
+# Certificate fixtures for the public TLS audit tests (rcgen is admin-only in [dependencies]).
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
 
 [build-dependencies]
 slint-build = "1.17"

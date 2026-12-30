@@ -104,6 +104,26 @@ pub struct AppConfig {
     pub av_canary_in_folders: bool,
     #[serde(default)]
     pub av_signature_url: String,
+    #[serde(default = "default_false")]
+    pub wifi_probe_enabled: bool,
+    #[serde(default = "default_false")]
+    pub wifi_probe_allow_unknown: bool,
+    #[serde(default = "default_probe_interval")]
+    pub wifi_probe_interval_ms: u64,
+    #[serde(default = "default_probe_max")]
+    pub wifi_probe_max_attempts: usize,
+    #[serde(default = "default_known_retention")]
+    pub wifi_known_retention_hours: u64,
+    #[serde(default = "default_rtl_host")]
+    pub radio_rtl_tcp_host: String,
+    #[serde(default = "default_rtl_port")]
+    pub radio_rtl_tcp_port: u16,
+    #[serde(default = "default_radio_volume")]
+    pub radio_volume: u8,
+    #[serde(default)]
+    pub radio_last_station: String,
+    #[serde(default = "default_radio_country")]
+    pub radio_country: String,
 }
 
 fn default_dns_conflict_mode() -> String {
@@ -159,6 +179,34 @@ fn default_true() -> bool {
 
 fn default_false() -> bool {
     false
+}
+
+fn default_probe_interval() -> u64 {
+    6000
+}
+
+fn default_probe_max() -> usize {
+    8
+}
+
+fn default_known_retention() -> u64 {
+    168
+}
+
+fn default_rtl_host() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn default_rtl_port() -> u16 {
+    1234
+}
+
+fn default_radio_volume() -> u8 {
+    70
+}
+
+fn default_radio_country() -> String {
+    "VN".to_string()
 }
 
 fn default_rate_limit() -> u32 {
@@ -238,6 +286,16 @@ impl Default for AppConfig {
             av_canary_autolock: false,
             av_canary_in_folders: false,
             av_signature_url: String::new(),
+            wifi_probe_enabled: false,
+            wifi_probe_allow_unknown: false,
+            wifi_probe_interval_ms: default_probe_interval(),
+            wifi_probe_max_attempts: default_probe_max(),
+            wifi_known_retention_hours: default_known_retention(),
+            radio_rtl_tcp_host: default_rtl_host(),
+            radio_rtl_tcp_port: default_rtl_port(),
+            radio_volume: default_radio_volume(),
+            radio_last_station: String::new(),
+            radio_country: default_radio_country(),
         }
     }
 }
@@ -540,5 +598,87 @@ dns_listen_port = 53
     fn test_detect_first_run_language_returns_supported_code() {
         let code = detect_first_run_language();
         assert!(code == "vi" || code == "en" || code == "zh" || code == "ru");
+    }
+
+    #[test]
+    fn test_wifi_defaults() {
+        let config = AppConfig::default();
+        assert!(!config.wifi_probe_enabled);
+        assert!(!config.wifi_probe_allow_unknown);
+        assert_eq!(config.wifi_probe_interval_ms, 6000);
+        assert_eq!(config.wifi_probe_max_attempts, 8);
+        assert_eq!(config.wifi_known_retention_hours, 168);
+    }
+
+    #[test]
+    fn test_config_without_wifi_fields_still_parses() {
+        let legacy = "dns_listen_port = 53\nlanguage = \"vi\"\n";
+        let config: AppConfig = toml::from_str(legacy).expect("legacy config must still load");
+        assert!(!config.wifi_probe_enabled);
+        assert_eq!(config.wifi_probe_max_attempts, 8);
+        assert_eq!(config.wifi_known_retention_hours, 168);
+    }
+
+    #[test]
+    fn test_config_with_wifi_fields_parses() {
+        let text = "wifi_probe_enabled = true\nwifi_probe_interval_ms = 9000\n";
+        let config: AppConfig = toml::from_str(text).expect("wifi config must parse");
+        assert!(config.wifi_probe_enabled);
+        assert_eq!(config.wifi_probe_interval_ms, 9000);
+        assert_eq!(config.wifi_probe_max_attempts, 8);
+    }
+
+    #[test]
+    fn test_wifi_round_trip_serde() {
+        let config = AppConfig {
+            wifi_probe_enabled: true,
+            wifi_probe_allow_unknown: true,
+            wifi_probe_interval_ms: 7500,
+            wifi_probe_max_attempts: 12,
+            wifi_known_retention_hours: 336,
+            ..Default::default()
+        };
+        let text = toml::to_string(&config).expect("serialize");
+        let restored: AppConfig = toml::from_str(&text).expect("deserialize");
+        assert_eq!(restored.wifi_probe_interval_ms, 7500);
+        assert_eq!(restored.wifi_probe_max_attempts, 12);
+        assert!(restored.wifi_probe_allow_unknown);
+    }
+
+    #[test]
+    fn test_radio_defaults() {
+        let config = AppConfig::default();
+        assert_eq!(config.radio_rtl_tcp_host, "127.0.0.1");
+        assert_eq!(config.radio_rtl_tcp_port, 1234);
+        assert_eq!(config.radio_volume, 70);
+        assert!(config.radio_last_station.is_empty());
+        assert_eq!(config.radio_country, "VN");
+    }
+
+    #[test]
+    fn test_config_without_radio_fields_still_parses() {
+        let legacy = "dns_listen_port = 53
+language = \"vi\"
+";
+        let config: AppConfig = toml::from_str(legacy).expect("legacy config must still load");
+        assert_eq!(config.radio_rtl_tcp_port, 1234);
+        assert_eq!(config.radio_volume, 70);
+    }
+
+    #[test]
+    fn test_radio_round_trip_serde() {
+        let config = AppConfig {
+            radio_rtl_tcp_host: "10.0.0.5".to_string(),
+            radio_rtl_tcp_port: 4321,
+            radio_volume: 35,
+            radio_last_station: "https://example/stream".to_string(),
+            radio_country: "US".to_string(),
+            ..Default::default()
+        };
+        let text = toml::to_string(&config).expect("serialize");
+        let restored: AppConfig = toml::from_str(&text).expect("deserialize");
+        assert_eq!(restored.radio_rtl_tcp_port, 4321);
+        assert_eq!(restored.radio_volume, 35);
+        assert_eq!(restored.radio_country, "US");
     }
 }

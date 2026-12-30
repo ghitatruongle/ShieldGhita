@@ -206,7 +206,6 @@ pub fn setup_ui_bridge(
     }
     #[cfg(not(feature = "admin"))]
     {
-        ui.on_pentest_kill_switch(|| {});
         ui.on_trigger_proximity_scan(|| {});
         ui.on_refresh_admin_data(|| {});
         ui.on_launch_attack(|_, _, _, _, _| {});
@@ -221,11 +220,6 @@ pub fn setup_ui_bridge(
         ui.on_save_camera_credential(|_, _, _| {});
         ui.on_save_camera_snapshot(|_| {});
         ui.on_send_camera_ptz(|_| {});
-        ui.on_pentest_scan_tls(|| {});
-        ui.on_pentest_password_audit(|| {});
-        ui.on_pentest_export_report(|| {});
-        ui.on_wifi_audit_scan(|| {});
-        ui.on_wifi_audit_weak_psk(|| {});
         // Track 3/4: harden_* and vault_* callbacks are registered for real in
         // handlers::{hardening,vault} for every edition now — no stubs needed.
     }

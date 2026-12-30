@@ -293,8 +293,8 @@ export component TabBar inherits VerticalLayout {
                 clicked => { root.active-tab = 12; }
             }
 
-            if root.is-admin-edition : TabButton {
-                text: I18n.t4("🧰 Pentest", "🧰 Pentest", "🧰 渗透测试", "🧰 Пентест");
+            TabButton {
+                text: I18n.t4("📡 Không dây", "📡 Wireless", "📡 无线", "📡 Беспроводные");
                 active: root.active-tab == 13;
                 active-color: Theme.danger-soft;
                 clicked => { root.active-tab = 13; }
@@ -305,6 +305,13 @@ export component TabBar inherits VerticalLayout {
                 active: root.active-tab == 14;
                 active-color: Theme.warning;
                 clicked => { root.active-tab = 14; }
+            }
+
+            TabButton {
+                text: I18n.t4("📻 Radio", "📻 Radio", "📻 电台", "📻 Радио");
+                active: root.active-tab == 15;
+                active-color: Theme.violet-light;
+                clicked => { root.active-tab = 15; }
             }
 
             Rectangle { horizontal-stretch: 1; }
