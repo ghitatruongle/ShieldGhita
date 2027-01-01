@@ -44,10 +44,50 @@ impl DnsBlocker {
             ),
         }
 
+        let v6_bind = if addr == "0.0.0.0" {
+            Some(format!("[::]:{}", port))
+        } else if addr == "127.0.0.1" {
+            Some(format!("[::1]:{}", port))
+        } else {
+            None
+        };
+        if let Some(v6_addr) = v6_bind {
+            if let Ok(v6_sock) = UdpSocket::bind(&v6_addr).await {
+                info!("Master DNS Proxy server running on UDP {}", v6_addr);
+                let v6_blocker = self.clone();
+                let v6_doh = doh_urls.clone();
+                let v6_mon = mon.clone();
+                let v6_sock = Arc::new(v6_sock);
+                tokio::spawn(async move {
+                    let mut v6_buf = [0u8; 4096];
+                    let sem = Arc::new(tokio::sync::Semaphore::new(256));
+                    loop {
+                        let Ok((len, src)) = v6_sock.recv_from(&mut v6_buf).await else {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            continue;
+                        };
+                        let Ok(permit) = sem.clone().try_acquire_owned() else {
+                            continue;
+                        };
+                        let pkt = v6_buf[..len].to_vec();
+                        let b = v6_blocker.clone();
+                        let s = v6_sock.clone();
+                        let d = v6_doh.clone();
+                        let m = v6_mon.clone();
+                        tokio::spawn(async move {
+                            let _p = permit;
+                            if let Some(resp) = b.build_response(pkt, src, d, m).await {
+                                let _ = s.send_to(&resp, src).await;
+                            }
+                        });
+                    }
+                });
+            }
+        }
+
         let mut buf = [0u8; 4096];
-        // Bound concurrent handlers so a LAN flood (network-wide mode binds
-        // 0.0.0.0) cannot exhaust memory by spawning one task per datagram.
         let handler_sem = Arc::new(tokio::sync::Semaphore::new(256));
+        let dropped_overload = Arc::new(AtomicU64::new(0));
 
         loop {
             let (len, src) = match socket.recv_from(&mut buf).await {
@@ -59,7 +99,13 @@ impl DnsBlocker {
             };
 
             let Ok(permit) = handler_sem.clone().try_acquire_owned() else {
-                // Pool saturated — drop the packet rather than queue unbounded work.
+                let total_dropped = dropped_overload.fetch_add(1, Ordering::Relaxed) + 1;
+                if total_dropped == 1 || total_dropped.is_multiple_of(500) {
+                    warn!(
+                        "DNS handler pool saturated — dropped {} packets",
+                        total_dropped
+                    );
+                }
                 continue;
             };
 

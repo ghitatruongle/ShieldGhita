@@ -183,15 +183,20 @@ pub fn attempt_weak_psk(ssid: &str) -> Result<WeakPskOutcome, String> {
 #[cfg(windows)]
 mod ffi {
     use super::*;
-    use std::path::PathBuf;
+    use std::sync::{Condvar, Mutex};
     use windows::core::GUID;
     use windows::core::PCWSTR;
     use windows::Win32::NetworkManagement::WiFi::{
-        wlan_intf_opcode_current_connection, wlan_intf_opcode_interface_state, WlanCloseHandle,
-        WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanGetProfile,
-        WlanGetProfileList, WlanOpenHandle, WlanQueryInterface, WLAN_AVAILABLE_NETWORK,
+        wlan_connection_mode_profile, wlan_intf_opcode_current_connection,
+        wlan_intf_opcode_interface_state, wlan_notification_acm_connection_attempt_fail,
+        wlan_notification_acm_connection_complete, wlan_notification_acm_disconnected,
+        WlanCloseHandle, WlanConnect, WlanDeleteProfile, WlanDisconnect, WlanEnumInterfaces,
+        WlanFreeMemory, WlanGetAvailableNetworkList, WlanGetProfile, WlanGetProfileList,
+        WlanOpenHandle, WlanQueryInterface, WlanRegisterNotification, WlanSetProfile,
+        L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK,
         WLAN_AVAILABLE_NETWORK_INCLUDE_ALL_MANUAL_HIDDEN_PROFILES, WLAN_CONNECTION_ATTRIBUTES,
-        WLAN_INTERFACE_INFO_LIST, WLAN_PROFILE_GET_PLAINTEXT_KEY, WLAN_PROFILE_INFO_LIST,
+        WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_SOURCE_ACM,
+        WLAN_NOTIFICATION_SOURCE_NONE, WLAN_PROFILE_GET_PLAINTEXT_KEY, WLAN_PROFILE_INFO_LIST,
     };
 
     fn wide(text: &str) -> Vec<u16> {
@@ -452,32 +457,243 @@ mod ffi {
         None
     }
 
-    fn write_temp_profile(ssid: &str, password: &str) -> Result<PathBuf, String> {
-        let safe_ssid = ssid.replace(['&', '<', '>', '"'], "_");
-        let xml = format!(
-            "<?xml version=\"1.0\"?>\n<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n  <name>{safe_ssid}</name>\n  <SSIDConfig><SSID><name>{safe_ssid}</name></SSID></SSIDConfig>\n  <connectionType>ESS</connectionType>\n  <connectionMode>manual</connectionMode>\n  <MSM><security>\n    <authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>\n    <sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{password}</keyMaterial></sharedKey>\n  </security></MSM>\n</WLANProfile>\n"
-        );
-        let path = std::env::temp_dir().join(format!(
-            "sg_psk_{}.xml",
-            chrono::Local::now().timestamp_millis()
-        ));
-        std::fs::write(&path, xml).map_err(|e| format!("write profile: {e}"))?;
-        Ok(path)
+    pub(super) fn add_profile_xml(profile_xml: &str) -> Result<(), String> {
+        let session = WlanSession::open()?;
+        let guids = session.interface_guids();
+        let Some(guid) = guids.first().copied() else {
+            return Err("no WLAN interface".to_string());
+        };
+        let xml_w = wide(profile_xml);
+        let mut reason = 0u32;
+        let rc = unsafe {
+            WlanSetProfile(
+                session.handle,
+                &guid,
+                0,
+                PCWSTR(xml_w.as_ptr()),
+                None,
+                true,
+                None,
+                &mut reason,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("WlanSetProfile failed ({rc}, reason {reason})"))
+        }
     }
 
-    fn run_netsh(args: &[String]) -> bool {
-        crate::modules::system::dns_manager::silent_command("netsh")
-            .args(args)
-            .output()
-            .map(|out| out.status.success())
-            .unwrap_or(false)
+    pub(super) fn connect_profile(profile_name: &str) -> Result<(), String> {
+        let session = WlanSession::open()?;
+        let guids = session.interface_guids();
+        let Some(guid) = guids.first().copied() else {
+            return Err("no WLAN interface".to_string());
+        };
+        let name_w = wide(profile_name);
+        let params = WLAN_CONNECTION_PARAMETERS {
+            wlanConnectionMode: wlan_connection_mode_profile,
+            strProfile: PCWSTR(name_w.as_ptr()),
+            pDot11Ssid: std::ptr::null_mut(),
+            pDesiredBssidList: std::ptr::null_mut(),
+            dot11BssType: windows::Win32::NetworkManagement::WiFi::dot11_BSS_type_infrastructure,
+            dwFlags: 0,
+        };
+        let rc = unsafe { WlanConnect(session.handle, &guid, &params, None) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("WlanConnect failed ({rc})"))
+        }
+    }
+
+    pub(super) fn disconnect_current() {
+        if let Ok(session) = WlanSession::open() {
+            for guid in session.interface_guids() {
+                let _ = unsafe { WlanDisconnect(session.handle, &guid, None) };
+            }
+        }
+    }
+
+    pub(super) fn delete_profile_name(profile_name: &str) {
+        if let Ok(session) = WlanSession::open() {
+            let name_w = wide(profile_name);
+            for guid in session.interface_guids() {
+                let _ = unsafe {
+                    WlanDeleteProfile(session.handle, &guid, PCWSTR(name_w.as_ptr()), None)
+                };
+            }
+        }
+    }
+
+    pub(super) fn cleanup_profiles_with_prefix(prefix: &str) {
+        let Ok(session) = WlanSession::open() else {
+            return;
+        };
+        for guid in session.interface_guids() {
+            let mut list_ptr: *mut WLAN_PROFILE_INFO_LIST = std::ptr::null_mut();
+            let status = unsafe { WlanGetProfileList(session.handle, &guid, None, &mut list_ptr) };
+            if status != 0 || list_ptr.is_null() {
+                continue;
+            }
+            let names: Vec<String> = unsafe {
+                let list = &*list_ptr;
+                std::slice::from_raw_parts(list.ProfileInfo.as_ptr(), list.dwNumberOfItems as usize)
+                    .iter()
+                    .map(|item| {
+                        let len = item
+                            .strProfileName
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(item.strProfileName.len());
+                        String::from_utf16_lossy(&item.strProfileName[..len])
+                    })
+                    .filter(|n| n.starts_with(prefix))
+                    .collect()
+            };
+            unsafe { WlanFreeMemory(list_ptr as *const _) };
+            for name in names {
+                let name_w = wide(&name);
+                let _ = unsafe {
+                    WlanDeleteProfile(session.handle, &guid, PCWSTR(name_w.as_ptr()), None)
+                };
+            }
+        }
+    }
+
+    pub(super) fn wait_for_connection_result(
+        target_ssid: &str,
+        limit: Duration,
+        abort: &AtomicBool,
+    ) -> Option<bool> {
+        let session = WlanSession::open().ok()?;
+        let state = std::sync::Arc::new((Mutex::new(None::<bool>), Condvar::new()));
+        let state_raw = std::sync::Arc::into_raw(state.clone()) as *mut std::ffi::c_void;
+
+        unsafe extern "system" fn notify_cb(
+            data: *mut L2_NOTIFICATION_DATA,
+            ctx: *mut std::ffi::c_void,
+        ) {
+            if data.is_null() || ctx.is_null() {
+                return;
+            }
+            let code = (*data).NotificationCode;
+            let pair = &*(ctx as *const (Mutex<Option<bool>>, Condvar));
+            let val = if code == wlan_notification_acm_connection_complete.0 as u32 {
+                Some(true)
+            } else if code == wlan_notification_acm_connection_attempt_fail.0 as u32
+                || code == wlan_notification_acm_disconnected.0 as u32
+            {
+                Some(false)
+            } else {
+                None
+            };
+            if let Some(v) = val {
+                if let Ok(mut guard) = pair.0.lock() {
+                    *guard = Some(v);
+                    pair.1.notify_all();
+                }
+            }
+        }
+
+        let registered = unsafe {
+            WlanRegisterNotification(
+                session.handle,
+                WLAN_NOTIFICATION_SOURCE_ACM,
+                true,
+                Some(notify_cb),
+                Some(state_raw),
+                None,
+                None,
+            )
+        } == 0;
+
+        let started = std::time::Instant::now();
+        let outcome = loop {
+            if abort.load(Ordering::SeqCst) || !crate::modules::pentest::authz().is_enabled() {
+                break None;
+            }
+            if current_connected_ssid().as_deref() == Some(target_ssid)
+                && is_connected().unwrap_or(false)
+            {
+                break Some(true);
+            }
+            if started.elapsed() >= limit {
+                break Some(false);
+            }
+            if registered {
+                let guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let (guard, _) = state
+                    .1
+                    .wait_timeout(guard, Duration::from_millis(250))
+                    .unwrap_or_else(|e| e.into_inner());
+                if *guard == Some(true) {
+                    if current_connected_ssid().as_deref() == Some(target_ssid) {
+                        break Some(true);
+                    }
+                } else if *guard == Some(false) {
+                    break Some(false);
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        };
+
+        if registered {
+            let _ = unsafe {
+                WlanRegisterNotification(
+                    session.handle,
+                    WLAN_NOTIFICATION_SOURCE_NONE,
+                    true,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+        }
+        unsafe {
+            let _ = std::sync::Arc::from_raw(state_raw as *const (Mutex<Option<bool>>, Condvar));
+        }
+        outcome
+    }
+
+    pub(super) struct TempProfileGuard {
+        name: String,
+    }
+
+    impl TempProfileGuard {
+        pub fn new(name: String) -> Self {
+            Self { name }
+        }
+    }
+
+    impl Drop for TempProfileGuard {
+        fn drop(&mut self) {
+            if !self.name.is_empty() {
+                delete_profile_name(&self.name);
+            }
+        }
+    }
+
+    fn build_profile_xml(ssid: &str, password: &str) -> String {
+        let safe_ssid = ssid.replace(['&', '<', '>', '"'], "_");
+        let safe_pw = password
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;");
+        format!(
+            "<?xml version=\"1.0\"?>\n<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n  <name>{safe_ssid}</name>\n  <SSIDConfig><SSID><name>{safe_ssid}</name></SSID></SSIDConfig>\n  <connectionType>ESS</connectionType>\n  <connectionMode>manual</connectionMode>\n  <MSM><security>\n    <authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>\n    <sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{safe_pw}</keyMaterial></sharedKey>\n  </security></MSM>\n</WLANProfile>\n"
+        )
     }
 
     pub fn attempt_weak_psk(ssid: &str, abort: &AtomicBool) -> Result<WeakPskOutcome, String> {
         if ssid.trim().is_empty() {
             return Err("SSID is empty".to_string());
         }
-        let _previous_ssid = current_connected_ssid();
+        let previous_ssid = current_connected_ssid();
+        cleanup_profiles_with_prefix("SGWIFI-");
         let candidates = crate::modules::pentest::default_credential_candidates();
         let mut attempts = 0usize;
         for (user, password) in candidates.iter().take(MAX_PSK_ATTEMPTS) {
@@ -491,36 +707,21 @@ mod ffi {
                 ssid,
                 &format!("candidate #{attempts}"),
             );
-            let profile_path = write_temp_profile(ssid, password)?;
-            let _ = run_netsh(&[
-                "wlan".into(),
-                "add".into(),
-                "profile".into(),
-                "filename=".to_string() + &profile_path.to_string_lossy(),
-                "user=all".into(),
-            ]);
-            let _ = std::fs::remove_file(&profile_path);
-            let _ = run_netsh(&["wlan".into(), "connect".into(), "name=".to_string() + ssid]);
-            let mut waited = Duration::ZERO;
-            while waited < PSK_ATTEMPT_INTERVAL {
-                if abort.load(Ordering::SeqCst) || !crate::modules::pentest::authz().is_enabled() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-                waited += Duration::from_millis(200);
+            let xml = build_profile_xml(ssid, password);
+            let _guard = TempProfileGuard::new(ssid.to_string());
+            if add_profile_xml(&xml).is_err() || connect_profile(ssid).is_err() {
+                continue;
             }
-            if abort.load(Ordering::SeqCst) || !crate::modules::pentest::authz().is_enabled() {
+            let result = wait_for_connection_result(ssid, PSK_ATTEMPT_INTERVAL, abort);
+            if result.is_none() {
                 crate::modules::pentest::authz().audit(
                     "WIFI_PSK_ABORTED",
                     ssid,
                     "stopped by operator kill switch",
                 );
-                let _ = run_netsh(&[
-                    "wlan".into(),
-                    "delete".into(),
-                    "profile".into(),
-                    "name=".to_string() + ssid,
-                ]);
+                if let Some(prev) = previous_ssid.as_deref() {
+                    let _ = connect_profile(prev);
+                }
                 return Ok(WeakPskOutcome {
                     cracked_password: None,
                     attempts,
@@ -533,19 +734,15 @@ mod ffi {
                     .to_string(),
                 });
             }
-            let connected_ssid = current_connected_ssid();
-            if connected_ssid.as_deref() == Some(ssid) && is_connected().unwrap_or(false) {
+            if result == Some(true) {
                 crate::modules::pentest::authz().audit(
                     "WIFI_PSK_SUCCESS",
                     ssid,
                     &format!("password matched candidate #{attempts} — change required"),
                 );
-                let _ = run_netsh(&[
-                    "wlan".into(),
-                    "delete".into(),
-                    "profile".into(),
-                    "name=".to_string() + ssid,
-                ]);
+                if let Some(prev) = previous_ssid.as_deref() {
+                    let _ = connect_profile(prev);
+                }
                 return Ok(WeakPskOutcome {
                     cracked_password: Some(password.to_string()),
                     attempts,
@@ -559,12 +756,9 @@ mod ffi {
                 });
             }
         }
-        let _ = run_netsh(&[
-            "wlan".into(),
-            "delete".into(),
-            "profile".into(),
-            "name=".to_string() + ssid,
-        ]);
+        if let Some(prev) = previous_ssid.as_deref() {
+            let _ = connect_profile(prev);
+        }
         crate::modules::pentest::authz().audit(
             "WIFI_PSK_DONE",
             ssid,
@@ -582,6 +776,36 @@ mod ffi {
             .to_string(),
         })
     }
+}
+
+#[cfg(windows)]
+pub(super) fn wlan_add_profile_xml(xml: &str) -> Result<(), String> {
+    ffi::add_profile_xml(xml)
+}
+
+#[cfg(windows)]
+pub(super) fn wlan_connect_profile(name: &str) -> Result<(), String> {
+    ffi::connect_profile(name)
+}
+
+#[cfg(windows)]
+pub(super) fn wlan_disconnect() {
+    ffi::disconnect_current();
+}
+
+#[cfg(windows)]
+pub(super) fn wlan_delete_profile(name: &str) {
+    ffi::delete_profile_name(name);
+}
+
+#[cfg(windows)]
+pub(super) fn wlan_cleanup_prefix(prefix: &str) {
+    ffi::cleanup_profiles_with_prefix(prefix);
+}
+
+#[cfg(windows)]
+pub(super) fn wlan_wait_connected(ssid: &str, limit: Duration, abort: &AtomicBool) -> Option<bool> {
+    ffi::wait_for_connection_result(ssid, limit, abort)
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const MAX_FRAME_BYTES: u32 = 262_144;
+pub const IPC_PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "t")]
@@ -49,6 +50,24 @@ pub enum CoreRequest {
     },
     UpdateBlocklists,
     Rescan,
+    SuspendProcess {
+        pid: u32,
+    },
+    TerminateProcess {
+        pid: u32,
+    },
+    IsolateProcessNet {
+        pid: u32,
+    },
+    UnisolateProcessNet {
+        pid: u32,
+    },
+    HardeningFix {
+        fix_id: String,
+    },
+    HardeningRollback {
+        fix_id: String,
+    },
     Attack {
         ip: String,
         message: String,
@@ -77,6 +96,7 @@ pub const CAP_CONNS: usize = 300;
 pub const CAP_QUARANTINE: usize = 100;
 pub const CAP_TOP: usize = 10;
 pub const CAP_RULES: usize = 100;
+pub const CAP_HW_PROCESSES: usize = 64;
 #[cfg(feature = "admin")]
 pub const CAP_ADMIN_LISTS: usize = 200;
 
@@ -257,7 +277,68 @@ pub struct SnapshotCamera {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SnapshotRamMap {
+    pub total_mb: f64,
+    pub available_mb: f64,
+    pub active_mb: f64,
+    pub standby_mb: f64,
+    pub modified_mb: f64,
+    pub free_mb: f64,
+    pub zero_mb: f64,
+    pub page_cache_mb: f64,
+    pub kernel_mb: f64,
+    pub commit_mb: f64,
+    pub commit_limit_mb: f64,
+    pub lists_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SnapshotHwProcess {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_pct: f32,
+    pub gpu_3d_pct: f32,
+    pub gpu_compute_pct: f32,
+    pub vram_mb: f32,
+    pub access: String,
+    pub signer: String,
+    pub anomaly_score: u32,
+    pub reasons: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SnapshotCpuMap {
+    pub logical_cores: usize,
+    pub physical_cores: usize,
+    pub total_cpu_pct: f32,
+    pub avg_mhz: u32,
+    pub protected_count: usize,
+    pub top_anomaly_score: u32,
+    pub processes: Vec<SnapshotHwProcess>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SnapshotGpuAdapter {
+    pub description: String,
+    pub luid_hex: String,
+    pub vram_used_mb: f32,
+    pub vram_total_mb: f32,
+    pub d3d_util_pct: f32,
+    pub compute_util_pct: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SnapshotGpuMap {
+    pub nvml_available: bool,
+    pub top_anomaly_score: u32,
+    pub adapters: Vec<SnapshotGpuAdapter>,
+    pub processes: Vec<SnapshotHwProcess>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct CoreSnapshot {
+    #[serde(default)]
+    pub protocol_version: u32,
     pub total_queries: u64,
     pub blocked_count: u64,
     pub absorbed_count: u64,
@@ -308,6 +389,12 @@ pub struct CoreSnapshot {
     pub behaviors: Option<Vec<SnapshotBehavior>>,
     pub attacks: Option<Vec<SnapshotAttack>>,
     pub cameras: Option<Vec<SnapshotCamera>>,
+    #[serde(default)]
+    pub ram_map: Option<SnapshotRamMap>,
+    #[serde(default)]
+    pub cpu_map: Option<SnapshotCpuMap>,
+    #[serde(default)]
+    pub gpu_map: Option<SnapshotGpuMap>,
 }
 
 pub fn encode_frame(payload: &[u8]) -> Result<Vec<u8>, String> {

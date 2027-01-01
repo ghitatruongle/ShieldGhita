@@ -13,14 +13,16 @@ mod lockdown;
 
 #[cfg(windows)]
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteById0,
-    FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_FILTER0,
+    FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteById0, FwpmFreeMemory0,
+    FwpmGetAppIdFromFileName0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_IP_LOCAL_PORT,
+    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER0,
     FWPM_FILTER_CONDITION0, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
     FWPM_LAYER_ALE_FLOW_ESTABLISHED_V4, FWPM_LAYER_ALE_FLOW_ESTABLISHED_V6,
     FWPM_SUBLAYER_UNIVERSAL, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_ACTION_TYPE,
-    FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_MATCH_EQUAL, FWP_UINT32, FWP_UINT8,
-    FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
+    FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_MATCH_EQUAL,
+    FWP_UINT16, FWP_UINT32, FWP_UINT8, FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK,
+    FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
 };
 #[cfg(windows)]
 use windows::Win32::Security::PSECURITY_DESCRIPTOR;
@@ -35,6 +37,7 @@ pub struct WfpBlocker {
     filter_ids: std::sync::Mutex<Vec<u64>>,
     #[cfg(windows)]
     lockdown_filter_ids: std::sync::Mutex<Vec<u64>>,
+    isolated_apps: std::sync::Mutex<std::collections::HashMap<String, Vec<u64>>>,
     blocked_ips: std::sync::RwLock<Vec<String>>,
     blocked_ports: std::sync::RwLock<Vec<u16>>,
 }
@@ -71,6 +74,7 @@ impl WfpBlocker {
             filter_ids: std::sync::Mutex::new(Vec::new()),
             #[cfg(windows)]
             lockdown_filter_ids: std::sync::Mutex::new(Vec::new()),
+            isolated_apps: std::sync::Mutex::new(std::collections::HashMap::new()),
             blocked_ips: std::sync::RwLock::new(Vec::new()),
             blocked_ports: std::sync::RwLock::new(Vec::new()),
         }
@@ -472,6 +476,147 @@ impl WfpBlocker {
     }
 
     #[cfg(windows)]
+    pub fn enable_ransomware_containment(&self) -> Result<(), String> {
+        self.initialize()?;
+        self.clear_lockdown_filters()?;
+        let engine = self.engine()?;
+        let rules = lockdown::plan_ransomware_containment();
+        match lockdown::run(&rules, |rule| self.add_lockdown_rule(engine, rule)) {
+            lockdown::Outcome::Armed(ids) => {
+                if let Ok(mut stored) = self.lockdown_filter_ids.lock() {
+                    stored.extend_from_slice(&ids);
+                }
+                self.lockdown.store(true, Ordering::SeqCst);
+                info!("WFP ransomware containment armed: {} filter(s)", ids.len());
+                Ok(())
+            }
+            lockdown::Outcome::RolledBack(installed, error) => {
+                self.delete_filters(engine, &installed);
+                self.lockdown.store(false, Ordering::SeqCst);
+                Err(format!("WFP containment failed: {error}"))
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn enable_ransomware_containment(&self) -> Result<(), String> {
+        Err("WFP containment is only available on Windows".into())
+    }
+
+    pub fn disable_ransomware_containment(&self) -> Result<(), String> {
+        self.disable_lockdown()
+    }
+
+    pub fn is_app_isolated(&self, exe_path: &str) -> bool {
+        let key = exe_path.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return false;
+        }
+        self.isolated_apps
+            .lock()
+            .map(|g| g.contains_key(&key))
+            .unwrap_or(false)
+    }
+
+    #[cfg(windows)]
+    pub fn isolate_app_path(&self, exe_path: &str) -> Result<(), String> {
+        let trimmed = exe_path.trim();
+        if trimmed.is_empty() {
+            return Err("Empty executable path".to_string());
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if self.is_app_isolated(&key) {
+            return Ok(());
+        }
+        self.initialize()?;
+        let engine = self.engine()?;
+        let wide = wide_static(trimmed);
+        let mut app_id_blob: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
+        let st = unsafe {
+            FwpmGetAppIdFromFileName0(windows::core::PCWSTR(wide.as_ptr()), &mut app_id_blob)
+        };
+        if st != 0 || app_id_blob.is_null() {
+            return Err(format!("FwpmGetAppIdFromFileName0 failed: {st}"));
+        }
+        let layers = [
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+            FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+            FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+            FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+        ];
+        let mut installed = Vec::with_capacity(layers.len());
+        let mut err_opt: Option<String> = None;
+        for layer in layers {
+            let mut condition = FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_ALE_APP_ID,
+                matchType: FWP_MATCH_EQUAL,
+                ..Default::default()
+            };
+            condition.conditionValue.r#type = FWP_BYTE_BLOB_TYPE;
+            condition.conditionValue.Anonymous.byteBlob = app_id_blob;
+            let mut conditions = [condition];
+            let name = format!("ShieldGhita Process Isolate {trimmed}");
+            match self.add_filter(
+                engine,
+                layer,
+                &mut conditions,
+                FWP_ACTION_BLOCK,
+                Some(lockdown::CONTAINMENT_WEIGHT),
+                &name,
+                "ShieldGhita per-process network isolation",
+            ) {
+                Ok(id) => installed.push(id),
+                Err(e) => {
+                    err_opt = Some(e);
+                    break;
+                }
+            }
+        }
+        unsafe {
+            let mut raw = app_id_blob as *mut std::ffi::c_void;
+            FwpmFreeMemory0(&mut raw);
+        }
+        if let Some(e) = err_opt {
+            self.delete_filters(engine, &installed);
+            return Err(e);
+        }
+        if let Ok(mut g) = self.isolated_apps.lock() {
+            g.insert(key, installed);
+        }
+        info!("WFP per-process isolation enabled for {trimmed}");
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    pub fn isolate_app_path(&self, _exe_path: &str) -> Result<(), String> {
+        Err("WFP isolation is only available on Windows".into())
+    }
+
+    #[cfg(windows)]
+    pub fn unisolate_app_path(&self, exe_path: &str) -> Result<(), String> {
+        let key = exe_path.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return Ok(());
+        }
+        let ids = self
+            .isolated_apps
+            .lock()
+            .map_err(|e| e.to_string())?
+            .remove(&key);
+        if let Some(ids) = ids {
+            if let Ok(Some(engine)) = self.engine_handle.lock().map(|g| *g) {
+                self.delete_filters(engine, &ids);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    pub fn unisolate_app_path(&self, _exe_path: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[cfg(windows)]
     fn engine(&self) -> Result<HANDLE, String> {
         let hg = self.engine_handle.lock().map_err(|e| e.to_string())?;
         match *hg {
@@ -561,6 +706,26 @@ impl WfpBlocker {
                     "ShieldGhita Master Internet Lock: local IPv6 traffic stays reachable",
                 )
             }
+            lockdown::Rule::BlockLateralPort(layer, port) => {
+                let mut condition = FWPM_FILTER_CONDITION0 {
+                    fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+                    matchType: FWP_MATCH_EQUAL,
+                    ..Default::default()
+                };
+                condition.conditionValue.r#type = FWP_UINT16;
+                condition.conditionValue.Anonymous.uint16 = *port;
+                let mut conditions = [condition];
+                let name = format!("ShieldGhita Containment block TCP/UDP port {port}");
+                self.add_filter(
+                    engine,
+                    Self::lockdown_layer_key(*layer),
+                    &mut conditions,
+                    FWP_ACTION_BLOCK,
+                    Some(lockdown::CONTAINMENT_WEIGHT),
+                    &name,
+                    "ShieldGhita Ransomware Containment: blocks lateral-movement port across LAN",
+                )
+            }
         }
     }
 
@@ -615,6 +780,15 @@ impl WfpBlocker {
                     }
                 }
             }
+            if let Ok(mut apps) = self.isolated_apps.lock() {
+                for (_, ids) in apps.drain() {
+                    for id in ids {
+                        unsafe {
+                            let _ = FwpmFilterDeleteById0(engine, id);
+                        }
+                    }
+                }
+            }
             if let Some(h) = handle.take() {
                 unsafe {
                     let _ = FwpmEngineClose0(h);
@@ -626,6 +800,9 @@ impl WfpBlocker {
             }
             if let Ok(mut lids) = self.lockdown_filter_ids.lock() {
                 lids.clear();
+            }
+            if let Ok(mut apps) = self.isolated_apps.lock() {
+                apps.clear();
             }
         }
         self.enabled.store(false, Ordering::SeqCst);

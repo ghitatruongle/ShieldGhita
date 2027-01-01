@@ -115,7 +115,9 @@ export global I18n {
         return v == "CRITICAL" ? t4("NGHIÊM TRỌNG", "CRITICAL", "严重", "КРИТИЧЕСКИЙ")
              : v == "HIGH" ? t4("CAO", "HIGH", "高", "ВЫСОКИЙ")
              : v == "MEDIUM" ? t4("TRUNG BÌNH", "MEDIUM", "中", "СРЕДНИЙ")
+             : v == "WARN" ? t4("CẢNH BÁO", "WARN", "警告", "ВНИМАНИЕ")
              : v == "LOW" ? t4("THẤP", "LOW", "低", "НИЗКИЙ")
+             : v == "INFO" ? t4("THÔNG TIN", "INFO", "信息", "ИНФО")
              : v;
     }
 }
@@ -384,5 +386,57 @@ export struct PersistenceItem {
     name: string,
     command: string,
     is-new: bool,
+}
+
+export struct CpuCoreItem {
+    index: int,
+    physical-core: int,
+    efficiency-class: int,
+    usage-pct: float,
+    current-mhz: int,
+    max-mhz: int,
+}
+
+export struct CpuProcessItem {
+    pid: int,
+    name: string,
+    exe-path: string,
+    access-label: string,
+    signer-label: string,
+    cpu-pct: float,
+    threads: int,
+    anomaly-score: int,
+    reasons: string,
+    can-mitigate: bool,
+    is-isolated: bool,
+}
+
+export struct GpuAdapterItem {
+    index: int,
+    description: string,
+    vendor-name: string,
+    luid-hex: string,
+    is-software: bool,
+    is-discrete: bool,
+    vram-used-mb: float,
+    vram-total-mb: float,
+    d3d-util-pct: float,
+    compute-util-pct: float,
+    telemetry-extra: string,
+}
+
+export struct GpuProcessItem {
+    pid: int,
+    name: string,
+    exe-path: string,
+    adapter-name: string,
+    access-label: string,
+    eng-3d-pct: float,
+    eng-compute-pct: float,
+    vram-mb: float,
+    anomaly-score: int,
+    reasons: string,
+    can-mitigate: bool,
+    is-isolated: bool,
 }
 

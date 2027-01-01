@@ -147,7 +147,7 @@ pub(super) fn register(ui: &crate::AppWindow, state: &Arc<AppState>) {
         if let Some(u) = ui_ab.upgrade() {
             u.set_adblock_status(
                 format!(
-                    "🗑️ {} {}",
+                    "🗑 {} {}",
                     crate::modules::i18n::tr4(
                         "Đã xoá luật của thiết bị",
                         "Rule removed for device",

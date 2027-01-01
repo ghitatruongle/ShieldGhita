@@ -28,9 +28,9 @@ fn ssdp_keyword(server: &str) -> Option<&'static str> {
         ))
     } else if lower.contains("printer") || lower.contains("ipp") || lower.contains("jetdirect") {
         Some(i18n::tr(
-            "🖨️ Máy in mạng (Printer - AirPrint / IPP)",
-            "🖨️ Network Printer (AirPrint / IPP)",
-            "🖨️ 网络打印机 (Printer - AirPrint / IPP)",
+            "🖨 Máy in mạng (Printer - AirPrint / IPP)",
+            "🖨 Network Printer (AirPrint / IPP)",
+            "🖨 网络打印机 (Printer - AirPrint / IPP)",
         ))
     } else if lower.contains("ip-camera") || lower.contains("onvif") || lower.contains("dvr") {
         Some(i18n::tr(
@@ -121,9 +121,9 @@ fn mdns_keyword(service: &str) -> Option<&'static str> {
         ))
     } else if lower.contains("ipp") || lower.contains("printer") || lower.contains("scanner") {
         Some(i18n::tr(
-            "🖨️ Máy in mạng (Printer - AirPrint / IPP)",
-            "🖨️ Network Printer (AirPrint / IPP)",
-            "🖨️ 网络打印机 (Printer - AirPrint / IPP)",
+            "🖨 Máy in mạng (Printer - AirPrint / IPP)",
+            "🖨 Network Printer (AirPrint / IPP)",
+            "🖨 网络打印机 (Printer - AirPrint / IPP)",
         ))
     } else if lower.contains("smb") {
         Some(i18n::tr(
@@ -133,9 +133,9 @@ fn mdns_keyword(service: &str) -> Option<&'static str> {
         ))
     } else if lower.contains("ssh") || lower.contains("sftp") {
         Some(i18n::tr(
-            "🖥️ Máy chủ / Server (Linux/Mac)",
-            "🖥️ Computer / Server (Linux/Mac)",
-            "🖥️ 电脑 / 服务器 (Server - Linux/Mac)",
+            "🖥 Máy chủ / Server (Linux/Mac)",
+            "🖥 Computer / Server (Linux/Mac)",
+            "🖥 电脑 / 服务器 (Server - Linux/Mac)",
         ))
     } else if lower.contains("homekit") || lower.contains("companion") {
         Some(i18n::tr(
@@ -494,7 +494,7 @@ mod tests {
         );
         assert_eq!(
             ssdp_keyword("HP Printer IPP Server"),
-            Some("🖨️ Máy in mạng (Printer - AirPrint / IPP)")
+            Some("🖨 Máy in mạng (Printer - AirPrint / IPP)")
         );
         assert_eq!(ssdp_keyword("Random Device"), None);
     }

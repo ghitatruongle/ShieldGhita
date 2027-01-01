@@ -17,7 +17,6 @@ component RadioRow inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 10px;
-        alignment: center;
 
         VerticalLayout {
             horizontal-stretch: 1;
@@ -40,10 +39,14 @@ component RadioRow inherits Rectangle {
             }
         }
 
-        Button {
-            text: I18n.t4("▶ Nghe", "▶ Listen", "▶ 收听", "▶ Слушать");
-            enabled: !root.busy;
-            clicked => { root.play(); }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Button {
+                text: I18n.t4("▶ Nghe", "▶ Listen", "▶ 收听", "▶ Слушать");
+                enabled: !root.busy;
+                clicked => { root.play(); }
+            }
         }
     }
 }
@@ -78,7 +81,6 @@ export component RadioTab inherits Rectangle {
 
         HorizontalLayout {
             spacing: 10px;
-            alignment: center;
 
             Text {
                 text: I18n.t4("📻 DÒ SÓNG VÔ TUYẾN + NGHE ĐÀI", "📻 RF SCANNING + RADIO LISTENING", "📻 无线电扫描 + 收听电台", "📻 СКАНИРОВАНИЕ РАДИО + ПРОСЛУШИВАНИЕ");
@@ -87,29 +89,42 @@ export component RadioTab inherits Rectangle {
                 color: Theme.violet-light;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
+                overflow: elide;
             }
 
-            if root.radio-busy : Spinner { size: 14px; glyph-color: Theme.accent; }
+            if root.radio-busy : VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Spinner { size: 14px; glyph-color: Theme.accent; }
+            }
 
-            if root.radio-playing : Rectangle {
-                width: 96px;
-                height: 22px;
-                border-radius: 6px;
-                background: Theme.success-strong;
-                Text {
-                    text: I18n.t4("● ĐANG PHÁT", "● PLAYING", "● 播放中", "● ИГРАЕТ");
-                    font-size: 9px;
-                    font-weight: 800;
-                    color: Theme.text-primary;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+            if root.radio-playing : VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Rectangle {
+                    width: 96px;
+                    height: 22px;
+                    border-radius: 6px;
+                    background: Theme.success-strong;
+                    Text {
+                        text: I18n.t4("● ĐANG PHÁT", "● PLAYING", "● 播放中", "● ИГРАЕТ");
+                        font-size: 9px;
+                        font-weight: 800;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
 
-            Button {
-                text: I18n.t4("⛔ Dừng", "⛔ Stop", "⛔ 停止", "⛔ Стоп");
-                enabled: root.radio-playing || root.radio-busy;
-                clicked => { root.radio-stop(); }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Button {
+                    text: I18n.t4("⛔ Dừng", "⛔ Stop", "⛔ 停止", "⛔ Стоп");
+                    enabled: root.radio-playing || root.radio-busy;
+                    clicked => { root.radio-stop(); }
+                }
             }
         }
 
@@ -198,7 +213,6 @@ export component RadioTab inherits Rectangle {
 
                         HorizontalLayout {
                             spacing: 10px;
-                            alignment: center;
 
                             Text {
                                 text: I18n.t4("2. QUÉT BĂNG FM 87.5–108 MHz", "2. SCAN FM BAND 87.5–108 MHz", "2. 扫描调频波段 87.5–108 MHz", "2. СКАНИРОВАНИЕ FM 87.5–108 МГц");
@@ -206,6 +220,7 @@ export component RadioTab inherits Rectangle {
                                 font-weight: 800;
                                 color: Theme.info-text;
                                 horizontal-stretch: 1;
+                                vertical-alignment: center;
                             }
 
                             Button {
@@ -238,7 +253,6 @@ export component RadioTab inherits Rectangle {
 
                         HorizontalLayout {
                             spacing: 10px;
-                            alignment: center;
 
                             Text {
                                 text: I18n.t4("3. ĐÀI INTERNET", "3. INTERNET RADIO", "3. 网络电台", "3. ИНТЕРНЕТ-РАДИО");
@@ -246,6 +260,7 @@ export component RadioTab inherits Rectangle {
                                 font-weight: 800;
                                 color: Theme.info-text;
                                 horizontal-stretch: 1;
+                                vertical-alignment: center;
                             }
 
                             LineEdit {

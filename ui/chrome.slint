@@ -1,320 +1,393 @@
-// 0.1.5-alpha2 Track 3: extracted from app_window.slint — the composition
-// root keeps the AppWindow property surface; this file owns the content.
-import { Button, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { I18n, Theme } from "common.slint";
-import { TabButton, StatCard, Spinner } from "widgets.slint";
+import { TabButton } from "widgets.slint";
 
 export component HeaderBar inherits HorizontalLayout {
-    spacing: 16px;
-    alignment: center;
+    spacing: 12px;
     in-out property <string> app-version;
     in-out property <float> cpu-usage;
     in-out property <bool> is-admin-edition;
+    in-out property <bool> service-linked: false;
     in-out property <string> live-traffic-rate;
     in-out property <float> mem-usage;
     callback open-latest-release();
+    callback open-settings();
     in-out property <bool> protection-enabled;
     in-out property <int> security-score;
     in-out property <string> security-score-hint;
     in-out property <string> status-text;
+
+    HorizontalLayout {
+        spacing: 10px;
+        horizontal-stretch: 0;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("assets/logo.png");
+                width: 30px;
+                height: 30px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 0px;
             HorizontalLayout {
-                spacing: 10px;
-                alignment: start;
-                Image {
-                    source: @image-url("assets/logo.png");
-                    width: 32px;
-                    height: 32px;
+                spacing: 6px;
+                Text {
+                    text: "Shield Ghita";
+                    font-size: 18px;
+                    font-weight: 800;
+                    color: Theme.accent;
+                    vertical-alignment: center;
                 }
                 VerticalLayout {
                     alignment: center;
-                    spacing: 0px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: "Shield Ghita";
-                            font-size: 20px;
-                            font-weight: 800;
-                            color: Theme.accent;
-                            vertical-alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 9px;
+                        background: Theme.accent-solid;
+                        version-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-latest-release(); }
                         }
-                        Rectangle {
-                            height: 18px;
-                            border-radius: 9px;
-                            background: Theme.accent-solid;
-                            if version-touch.has-hover : Rectangle {
-                                y: -22px;
-                                width: 180px;
-                                height: 20px;
-                                x: (parent.width - self.width) / 2;
-                                background: Theme.bg-chrome;
-                                border-radius: 5px;
-                                border-width: 1px;
-                                border-color: Theme.border-strong;
-                                Text { text: I18n.t4("Mở trang Release mới nhất", "Open the latest release page", "打开最新发布页", "Открыть страницу последнего релиза"); font-size: 9px; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
-                            }
-                            version-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.open-latest-release(); }
-                            }
-                            HorizontalLayout {
-                                padding-left: 6px;
-                                padding-right: 6px;
-                                alignment: center;
-                                Text {
-                                    text: "v" + root.app-version;
-                                    font-size: 10px;
-                                    font-weight: 800;
-                                    color: Theme.white;
-                                    vertical-alignment: center;
-                                }
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            alignment: center;
+                            Text {
+                                text: "v" + root.app-version;
+                                font-size: 10px;
+                                font-weight: 800;
+                                color: Theme.white;
+                                vertical-alignment: center;
                             }
                         }
-                        if root.is-admin-edition : Rectangle {
-                            height: 18px;
-                            border-radius: 9px;
-                            background: Theme.purple;
-                            HorizontalLayout {
-                                padding-left: 6px;
-                                padding-right: 6px;
-                                alignment: center;
-                                Text {
-                                    text: I18n.t("👑 BẢN QUẢN TRỊ", "👑 ADMIN EDITION", "👑 管理员版");
-                                    font-size: 10px;
-                                    font-weight: 800;
-                                    color: Theme.white;
-                                    vertical-alignment: center;
-                                }
+                    }
+                }
+                if root.is-admin-edition : VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 9px;
+                        background: Theme.purple;
+                        border-width: 1px;
+                        border-color: Theme.violet-light;
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            alignment: center;
+                            Text {
+                                text: I18n.t4("ADMIN", "ADMIN", "管理版", "АДМИН");
+                                font-size: 9px;
+                                font-weight: 800;
+                                color: Theme.white;
+                                vertical-alignment: center;
                             }
                         }
+                    }
+                }
+                if root.service-linked : VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 9px;
+                        background: Theme.success-solid;
+                        border-width: 1px;
+                        border-color: Theme.mint;
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            alignment: center;
+                            Text {
+                                text: I18n.t4("SERVICE", "SERVICE", "服务模式", "СЛУЖБА");
+                                font-size: 9px;
+                                font-weight: 800;
+                                color: Theme.white;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                if !root.is-admin-edition && !root.service-linked : VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 9px;
+                        background: Theme.bg-panel;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        cap-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-settings(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            alignment: center;
+                            Text {
+                                text: I18n.t4("STANDARD", "STANDARD", "标准模式", "СТАНДАРТ");
+                                font-size: 9px;
+                                font-weight: 800;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                text: I18n.t("Bảo mật mạng, Ngăn chặn xâm nhập & Chặn quảng cáo LAN", "Cyber Security, IDS/IPS & LAN Adblock Controller", "网络安全、入侵防御与局域网广告拦截");
+                font-size: 10px;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+
+    Rectangle { horizontal-stretch: 1; }
+
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            Rectangle {
+                height: 26px;
+                border-radius: 13px;
+                background: root.protection-enabled ? Theme.ok-bg : Theme.danger-bg;
+                border-width: 1px;
+                border-color: root.protection-enabled ? Theme.success-solid : Theme.danger-solid;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: center;
+                    Text {
+                        text: root.status-text;
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: root.protection-enabled ? Theme.mint : Theme.danger-text;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 26px;
+                border-radius: 13px;
+                background: Theme.indigo-bg;
+                border-width: 1px;
+                border-color: Theme.indigo-mid;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: center;
+                    Text {
+                        text: root.security-score + "/100";
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: Theme.indigo-text;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 26px;
+                border-radius: 13px;
+                background: Theme.bg-panel;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    alignment: center;
+                    Text {
+                        text: "CPU " + Math.round(root.cpu-usage) + "%";
+                        font-size: 10px;
+                        font-weight: 700;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
                     }
                     Text {
-                        text: I18n.t("Bảo mật mạng, Ngăn chặn xâm nhập & Chặn quảng cáo LAN", "Cyber Security, IDS/IPS & LAN Adblock Controller", "网络安全、入侵防御与局域网广告拦截");
-                        font-size: 11px;
+                        text: "RAM " + Math.round(root.mem-usage * 10.0) / 10.0 + "G";
+                        font-size: 10px;
+                        font-weight: 700;
                         color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.live-traffic-rate;
+                        font-size: 10px;
+                        font-weight: 800;
+                        color: Theme.accent;
+                        vertical-alignment: center;
                     }
                 }
             }
-
-            Rectangle { horizontal-stretch: 1; }
-
-            HorizontalLayout {
-                spacing: 12px;
-                alignment: center;
-
-                Rectangle {
-                    height: 28px;
-                    border-radius: 14px;
-                    background: root.protection-enabled ? Theme.ok-bg : Theme.danger-bg;
-                    border-width: 1px;
-                    border-color: root.protection-enabled ? Theme.success-solid : Theme.danger-solid;
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        alignment: center;
-                        Text {
-                            text: root.status-text;
-                            font-size: 12px;
-                            font-weight: 800;
-                            color: root.protection-enabled ? Theme.mint : Theme.danger-text;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 28px;
-                    border-radius: 14px;
-                    background: Theme.indigo-bg;
-                    border-width: 1px;
-                    border-color: Theme.indigo-mid;
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        alignment: center;
-                        Text {
-                            text: (I18n.t("🛡 Điểm an ninh: ", "🛡 Security Score: ", "🛡 安全评分: ")) + root.security-score + "/100";
-                            font-size: 12px;
-                            font-weight: 800;
-                            color: Theme.indigo-text;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                if root.security-score-hint != "" : Text {
-                    text: root.security-score-hint;
-                    font-size: 10px;
-                    color: Theme.text-secondary;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-
-                Rectangle {
-                    height: 28px;
-                    border-radius: 14px;
-                    background: Theme.bg-panel;
-                    border-width: 1px;
-                    border-color: Theme.border-strong;
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 8px;
-                        alignment: center;
-                        Text {
-                            text: "CPU: " + Math.round(root.cpu-usage) + "%";
-                            font-size: 11px;
-                            font-weight: 700;
-                            color: Theme.text-secondary;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "RAM: " + Math.round(root.mem-usage * 10.0) / 10.0 + " GB";
-                            font-size: 11px;
-                            font-weight: 700;
-                            color: Theme.text-secondary;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "⚡ " + root.live-traffic-rate;
-                            font-size: 11px;
-                            font-weight: 800;
-                            color: Theme.accent;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
         }
+    }
 }
 
-export component TabBar inherits VerticalLayout {
+component RailItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <color> accent-color: Theme.accent;
+    callback clicked();
+
+    height: 40px;
+    border-radius: 8px;
+    background: root.active ? Theme.bg-card-alt : (rail-touch.has-hover ? Theme.bg-card : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: root.accent-color;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                width: 3px;
+                height: 18px;
+                border-radius: 2px;
+                background: root.active ? root.accent-color : transparent;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: root.active ? 800 : 600;
+            color: root.active ? Theme.text-primary : Theme.text-secondary;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+
+    rail-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component NavRail inherits Rectangle {
     in-out property <int> active-tab;
     in-out property <bool> is-admin-edition;
-    spacing: 4px;
 
-    // Row 1 — 8 tabs fit at full label width even at min window width.
-    HorizontalLayout {
-        spacing: 6px;
-            TabButton {
-                text: I18n.t4("📊 Tổng quan", "📊 Overview", "📊 总览", "📊 Обзор");
-                active: root.active-tab == 0;
-                active-color: Theme.accent;
-                clicked => { root.active-tab = 0; }
-            }
+    property <int> active-domain:
+        root.active-tab == 0 ? 0 :
+        (root.active-tab == 1 || root.active-tab == 2 || root.active-tab == 3 || root.active-tab == 6 || root.active-tab == 9) ? 1 :
+        (root.active-tab == 8 || root.active-tab == 10 || root.active-tab == 11 || root.active-tab == 12 || root.active-tab == 14) ? 2 :
+        (root.active-tab == 7 || root.active-tab == 16 || root.active-tab == 17) ? 3 :
+        (root.active-tab == 13 || root.active-tab == 15) ? 4 :
+        root.active-tab == 5 ? 5 : 6;
 
-            TabButton {
-                text: I18n.t4("🛡 An ninh", "🛡 Security", "🛡 安全", "🛡 Безопасность");
-                active: root.active-tab == 1;
-                active-color: Theme.success;
-                clicked => { root.active-tab = 1; }
-            }
+    width: 168px;
+    background: Theme.bg-chrome;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.bg-card;
 
-            TabButton {
-                text: I18n.t4("🚀 Giám sát", "🚀 Monitor & Logs", "🚀 监控与日志", "🚀 Мониторинг");
-                active: root.active-tab == 2;
-                active-color: Theme.violet;
-                clicked => { root.active-tab = 2; }
-            }
+    VerticalLayout {
+        padding: 8px;
+        spacing: 4px;
 
-            TabButton {
-                text: I18n.t4("🚫 Bộ lọc", "🚫 Filter Rules", "🚫 过滤规则", "🚫 Фильтры");
-                active: root.active-tab == 3;
-                active-color: Theme.danger-soft;
-                clicked => { root.active-tab = 3; }
-            }
+        RailItem {
+            label: I18n.t4("📊 Tổng quan", "📊 Overview", "📊 总览", "📊 Обзор");
+            active: root.active-domain == 0;
+            accent-color: Theme.accent;
+            clicked => { root.active-tab = 0; }
+        }
+        RailItem {
+            label: I18n.t4("🛡 Mạng & Lá chắn", "🛡 Network & Shield", "🛡 网络与防护", "🛡 Сеть и щит");
+            active: root.active-domain == 1;
+            accent-color: Theme.success;
+            clicked => { root.active-tab = 1; }
+        }
+        RailItem {
+            label: I18n.t4("🧰 Phòng thủ máy", "🧰 Endpoint Defense", "🧰 终端防御", "🧰 Защита ПК");
+            active: root.active-domain == 2;
+            accent-color: Theme.orange-soft;
+            clicked => { root.active-tab = 10; }
+        }
+        RailItem {
+            label: I18n.t4("🧠 Tài nguyên", "🧠 Resource Maps", "🧠 资源图谱", "🧠 Ресурсы");
+            active: root.active-domain == 3;
+            accent-color: Theme.pink;
+            clicked => { root.active-tab = 7; }
+        }
+        RailItem {
+            label: I18n.t4("📡 Kiểm thử & Radio", "📡 Audit & Radio", "📡 测试与电台", "📡 Тесты и радио");
+            active: root.active-domain == 4;
+            accent-color: Theme.danger-soft;
+            clicked => { root.active-tab = 13; }
+        }
+        if root.is-admin-edition : RailItem {
+            label: I18n.t4("👑 Quản trị Admin", "👑 Admin Suite", "👑 管理员套件", "👑 Админ");
+            active: root.active-domain == 5;
+            accent-color: Theme.violet-light;
+            clicked => { root.active-tab = 5; }
+        }
 
-            TabButton {
-                text: I18n.t4("⚙ Cài đặt", "⚙ Settings", "⚙ 设置", "⚙ Настройки");
-                active: root.active-tab == 4;
-                active-color: Theme.accent;
-                clicked => { root.active-tab = 4; }
-            }
+        Rectangle { vertical-stretch: 1; }
 
-            TabButton {
-                text: I18n.t4("🩺 Chẩn đoán", "🩺 Diagnostics", "🩺 网络诊断", "🩺 Диагностика");
-                active: root.active-tab == 6;
-                active-color: Theme.accent;
-                clicked => { root.active-tab = 6; }
-            }
+        Rectangle { height: 1px; background: Theme.border; }
 
-            TabButton {
-                text: I18n.t4("🧠 RAM Map", "🧠 RAM Map", "🧠 内存图谱", "🧠 Карта RAM");
-                active: root.active-tab == 7;
-                active-color: Theme.pink;
-                clicked => { root.active-tab = 7; }
-            }
-
-            TabButton {
-                text: I18n.t4("🔬 Soi Tệp", "🔬 File Scan", "🔬 文件分析", "🔬 Анализ файлов");
-                active: root.active-tab == 8;
-                active-color: Theme.orange-soft;
-                clicked => { root.active-tab = 8; }
-            }
-
-            Rectangle { horizontal-stretch: 1; }
-    }
-
-    // Row 2
-    HorizontalLayout {
-        spacing: 6px;
-            TabButton {
-                text: I18n.t4("📊 Thống Kê", "📊 Statistics", "📊 统计", "📊 Статистика");
-                active: root.active-tab == 9;
-                active-color: Theme.success-strong;
-                clicked => { root.active-tab = 9; }
-            }
-
-            TabButton {
-                text: I18n.t4("🛡 Diệt Virus", "🛡 Antivirus", "🛡 杀毒", "🛡 Антивирус");
-                active: root.active-tab == 10;
-                active-color: Theme.success;
-                clicked => { root.active-tab = 10; }
-            }
-
-            TabButton {
-                text: I18n.t4("🔎 Kiểm Toán", "🔎 Audit", "🔎 审计", "🔎 Аудит");
-                active: root.active-tab == 11;
-                active-color: Theme.blue;
-                clicked => { root.active-tab = 11; }
-            }
-
-            if root.is-admin-edition : TabButton {
-                text: I18n.t4("👑 Quản trị Admin", "👑 Admin Suite", "👑 管理员套件", "👑 Панель Admin");
-                active: root.active-tab == 5;
-                active-color: Theme.violet-light;
-                clicked => { root.active-tab = 5; }
-            }
-
-            // Track 4: Vault and "Chống Hack" are public edition features now.
-            TabButton {
-                text: I18n.t4("🔐 Vault", "🔐 Vault", "🔐 保险库", "🔐 Хранилище");
-                active: root.active-tab == 12;
-                active-color: Theme.violet-light;
-                clicked => { root.active-tab = 12; }
-            }
-
-            TabButton {
-                text: I18n.t4("📡 Không dây", "📡 Wireless", "📡 无线", "📡 Беспроводные");
-                active: root.active-tab == 13;
-                active-color: Theme.danger-soft;
-                clicked => { root.active-tab = 13; }
-            }
-
-            TabButton {
-                text: I18n.t4("🧱 Chống Hack", "🧱 Hardening", "🧱 加固", "🧱 Укрепление");
-                active: root.active-tab == 14;
-                active-color: Theme.warning;
-                clicked => { root.active-tab = 14; }
-            }
-
-            TabButton {
-                text: I18n.t4("📻 Radio", "📻 Radio", "📻 电台", "📻 Радио");
-                active: root.active-tab == 15;
-                active-color: Theme.violet-light;
-                clicked => { root.active-tab = 15; }
-            }
-
-            Rectangle { horizontal-stretch: 1; }
+        RailItem {
+            label: I18n.t4("⚙ Cài đặt", "⚙ Settings", "⚙ 设置", "⚙ Настройки");
+            active: root.active-domain == 6;
+            accent-color: Theme.accent;
+            clicked => { root.active-tab = 4; }
+        }
     }
 }
 
+export component DomainSubTabBar inherits HorizontalLayout {
+    in-out property <int> active-tab;
+    in-out property <bool> is-admin-edition;
+    spacing: 6px;
+    vertical-stretch: 0;
+
+    property <int> domain:
+        root.active-tab == 0 ? 0 :
+        (root.active-tab == 1 || root.active-tab == 2 || root.active-tab == 3 || root.active-tab == 6 || root.active-tab == 9) ? 1 :
+        (root.active-tab == 8 || root.active-tab == 10 || root.active-tab == 11 || root.active-tab == 12 || root.active-tab == 14) ? 2 :
+        (root.active-tab == 7 || root.active-tab == 16 || root.active-tab == 17) ? 3 :
+        (root.active-tab == 13 || root.active-tab == 15) ? 4 :
+        root.active-tab == 5 ? 5 : 6;
+
+    if root.domain == 1 : HorizontalLayout {
+        spacing: 6px;
+        TabButton { text: I18n.t4("LAN & Sự cố", "LAN & Incidents", "局域网与事件", "LAN и инциденты"); active: root.active-tab == 1; active-color: Theme.success; clicked => { root.active-tab = 1; } }
+        TabButton { text: I18n.t4("Bộ lọc DNS", "Filter Rules", "过滤规则", "Фильтры"); active: root.active-tab == 3; active-color: Theme.danger-soft; clicked => { root.active-tab = 3; } }
+        TabButton { text: I18n.t4("Thống kê", "Statistics", "统计", "Статистика"); active: root.active-tab == 9; active-color: Theme.success-strong; clicked => { root.active-tab = 9; } }
+        TabButton { text: I18n.t4("Kết nối & Logs", "Connections & Logs", "连接与日志", "Соединения"); active: root.active-tab == 2; active-color: Theme.violet; clicked => { root.active-tab = 2; } }
+        TabButton { text: I18n.t4("Chẩn đoán", "Diagnostics", "网络诊断", "Диагностика"); active: root.active-tab == 6; active-color: Theme.accent; clicked => { root.active-tab = 6; } }
+    }
+
+    if root.domain == 2 : HorizontalLayout {
+        spacing: 6px;
+        TabButton { text: I18n.t4("Antivirus & Canary", "Antivirus & Canary", "杀毒与金丝雀", "Антивирус"); active: root.active-tab == 10; active-color: Theme.success; clicked => { root.active-tab = 10; } }
+        TabButton { text: I18n.t4("Soi tệp & Thư mục", "File & Folder Scan", "文件分析", "Файлы"); active: root.active-tab == 8; active-color: Theme.orange-soft; clicked => { root.active-tab = 8; } }
+        TabButton { text: I18n.t4("Kiểm toán", "Audit", "审计", "Аудит"); active: root.active-tab == 11; active-color: Theme.blue; clicked => { root.active-tab = 11; } }
+        TabButton { text: I18n.t4("Gia cố", "Hardening", "加固", "Укрепление"); active: root.active-tab == 14; active-color: Theme.warning; clicked => { root.active-tab = 14; } }
+        TabButton { text: I18n.t4("Vault", "Vault", "保险库", "Хранилище"); active: root.active-tab == 12; active-color: Theme.violet-light; clicked => { root.active-tab = 12; } }
+    }
+
+    if root.domain == 3 : HorizontalLayout {
+        spacing: 6px;
+        TabButton { text: I18n.t4("🧠 RAM Map", "🧠 RAM Map", "🧠 内存图谱", "🧠 Карта RAM"); active: root.active-tab == 7; active-color: Theme.pink; clicked => { root.active-tab = 7; } }
+        TabButton { text: I18n.t4("⚡ CPU Map", "⚡ CPU Map", "⚡ CPU 图谱", "⚡ Карта CPU"); active: root.active-tab == 16; active-color: Theme.accent; clicked => { root.active-tab = 16; } }
+        TabButton { text: I18n.t4("🎮 GPU Map", "🎮 GPU Map", "🎮 GPU 图谱", "🎮 Карта GPU"); active: root.active-tab == 17; active-color: Theme.indigo-text; clicked => { root.active-tab = 17; } }
+    }
+
+    if root.domain == 4 : HorizontalLayout {
+        spacing: 6px;
+        TabButton { text: I18n.t4("TLS / HTTP & Wi-Fi", "TLS / HTTP & Wi-Fi", "TLS/HTTP 与 Wi-Fi", "TLS/HTTP и Wi-Fi"); active: root.active-tab == 13; active-color: Theme.danger-soft; clicked => { root.active-tab = 13; } }
+        TabButton { text: I18n.t4("📻 Radio", "📻 Radio", "📻 电台", "📻 Радио"); active: root.active-tab == 15; active-color: Theme.violet-light; clicked => { root.active-tab = 15; } }
+    }
+
+    Rectangle { horizontal-stretch: 1; }
+}

@@ -292,6 +292,88 @@ impl ConfigBackupManager {
         );
         Ok(pkg)
     }
+
+    #[allow(dead_code)]
+    pub fn export_portable_backup(
+        path: &Path,
+        password: &str,
+        pkg: &ShieldGhitaBackupPackage,
+    ) -> Result<(), String> {
+        use aes_gcm::aead::{Aead, KeyInit, Payload};
+        use aes_gcm::{Aes256Gcm, Nonce};
+        use zeroize::Zeroize;
+
+        const PORTABLE_MAGIC: &[u8; 6] = b"SGBKP2";
+        if password.is_empty() {
+            return Err("Portable backup password must not be empty".to_string());
+        }
+        let mut salt = [0u8; 16];
+        let mut nonce = [0u8; 12];
+        getrandom::fill(&mut salt).map_err(|e| format!("salt: {e}"))?;
+        getrandom::fill(&mut nonce).map_err(|e| format!("nonce: {e}"))?;
+        let mut key = crate::modules::vault::derive_key(password, &salt)?;
+        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("cipher: {e}"))?;
+        key.zeroize();
+        let mut plaintext = serde_json::to_vec(pkg).map_err(|e| e.to_string())?;
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &plaintext,
+                    aad: PORTABLE_MAGIC,
+                },
+            )
+            .map_err(|_| "encrypt failed".to_string())?;
+        plaintext.zeroize();
+        let mut out = Vec::with_capacity(PORTABLE_MAGIC.len() + 16 + 12 + ciphertext.len());
+        out.extend_from_slice(PORTABLE_MAGIC);
+        out.extend_from_slice(&salt);
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ciphertext);
+        crate::modules::paths::atomic_write_file(path, &out)
+    }
+
+    #[allow(dead_code)]
+    pub fn import_portable_backup(
+        path: &Path,
+        password: &str,
+    ) -> Result<ShieldGhitaBackupPackage, String> {
+        use aes_gcm::aead::{Aead, KeyInit, Payload};
+        use aes_gcm::{Aes256Gcm, Nonce};
+        use zeroize::Zeroize;
+
+        const PORTABLE_MAGIC: &[u8; 6] = b"SGBKP2";
+        let blob = fs::read(path).map_err(|e| format!("read: {e}"))?;
+        if blob.len() < PORTABLE_MAGIC.len() + 16 + 12 + 16
+            || &blob[..PORTABLE_MAGIC.len()] != PORTABLE_MAGIC
+        {
+            return Err("Invalid portable backup header".to_string());
+        }
+        let salt = &blob[6..22];
+        let nonce = &blob[22..34];
+        let ct = &blob[34..];
+        let mut key = crate::modules::vault::derive_key(password, salt)?;
+        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("cipher: {e}"))?;
+        key.zeroize();
+        let mut plain = cipher
+            .decrypt(
+                Nonce::from_slice(nonce),
+                Payload {
+                    msg: ct,
+                    aad: PORTABLE_MAGIC,
+                },
+            )
+            .map_err(|_| "Wrong password or corrupted portable backup".to_string())?;
+        let pkg: ShieldGhitaBackupPackage =
+            serde_json::from_slice(&plain).map_err(|e| format!("Invalid backup JSON: {e}"))?;
+        plain.zeroize();
+        if toml::from_str::<crate::modules::config::AppConfig>(&pkg.config_toml).is_err() {
+            return Err(
+                "Backup config section is not a valid ShieldGhita configuration".to_string(),
+            );
+        }
+        Ok(pkg)
+    }
 }
 
 #[cfg(test)]
@@ -374,5 +456,40 @@ mod tests {
             ver,
         );
         assert_ne!(good, evil);
+    }
+
+    #[test]
+    fn portable_backup_roundtrip_wrong_password_and_tamper() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg_portable_bkp_{}_{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_subsec_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let out_path = dir.join("backup.sgbkp2");
+        let pkg = ShieldGhitaBackupPackage {
+            app_version: "0.1.5-beta2".to_string(),
+            created_at: "2026-12-31T00:00:00+00:00".to_string(),
+            config_toml: "language = \"en\"\n".to_string(),
+            custom_blocked_domains: vec!["ads.example".to_string()],
+            custom_allowed_domains: vec!["ok.example".to_string()],
+            known_devices: vec!["device-a".to_string()],
+            checksum: 0,
+            mac: Some("foreign-machine-mac".to_string()),
+        };
+        ConfigBackupManager::export_portable_backup(&out_path, "Portable#Pass2026", &pkg).unwrap();
+        let loaded =
+            ConfigBackupManager::import_portable_backup(&out_path, "Portable#Pass2026").unwrap();
+        assert_eq!(loaded.config_toml, pkg.config_toml);
+        assert_eq!(loaded.custom_blocked_domains, pkg.custom_blocked_domains);
+        assert!(ConfigBackupManager::import_portable_backup(&out_path, "wrong").is_err());
+        let mut raw = fs::read(&out_path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0x55;
+        fs::write(&out_path, &raw).unwrap();
+        assert!(
+            ConfigBackupManager::import_portable_backup(&out_path, "Portable#Pass2026").is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

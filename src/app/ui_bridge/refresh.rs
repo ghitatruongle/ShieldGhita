@@ -66,6 +66,17 @@ fn cached_text_changed(slot: &mut String, incoming: &str) -> bool {
     }
 }
 
+static LAST_ADBLOCK_FP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_AV_FP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn fnv_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 pub fn refresh_ui_state(ui_win: &crate::AppWindow, s: &Arc<AppState>) {
     let total = s.blocker.total_queries.load(Ordering::Relaxed);
     let blocked = s.blocker.blocked_count.load(Ordering::Relaxed);
@@ -159,43 +170,59 @@ pub fn refresh_ui_state(ui_win: &crate::AppWindow, s: &Arc<AppState>) {
 
     if ui_win.get_active_tab() == 9 {
         let snap = s.blocker.adblock.snapshot();
-        ui_win.set_adblock_top_domains(slint::ModelRc::new(slint::VecModel::from(
-            snap.top_domains
-                .iter()
-                .map(|item| crate::AdStatItem {
-                    label: item.label.clone().into(),
-                    count: sat_i32_u64(item.count),
-                })
-                .collect::<Vec<_>>(),
-        )));
-        ui_win.set_adblock_top_clients(slint::ModelRc::new(slint::VecModel::from(
-            snap.top_clients
-                .iter()
-                .map(|item| crate::AdStatItem {
-                    label: item.label.clone().into(),
-                    count: sat_i32_u64(item.count),
-                })
-                .collect::<Vec<_>>(),
-        )));
-        ui_win.set_adblock_hourly(slint::ModelRc::new(slint::VecModel::from(
-            snap.hourly
-                .iter()
-                .map(|item| crate::AdStatItem {
-                    label: item.label.clone().into(),
-                    count: sat_i32_u64(item.count),
-                })
-                .collect::<Vec<_>>(),
-        )));
-        ui_win.set_adblock_rules(slint::ModelRc::new(slint::VecModel::from(
-            snap.rules
-                .iter()
-                .map(|(ip, mode)| crate::ClientRuleItem {
-                    ip: ip.clone().into(),
-                    mode: mode.localized_label().into(),
-                    mode_id: mode.id(),
-                })
-                .collect::<Vec<_>>(),
-        )));
+        let mut fp: u64 = 0xcbf29ce484222325;
+        for item in snap
+            .top_domains
+            .iter()
+            .chain(snap.top_clients.iter())
+            .chain(snap.hourly.iter())
+        {
+            fp = fnv_update(fp, item.label.as_bytes());
+            fp = fnv_update(fp, &item.count.to_le_bytes());
+        }
+        for (ip, mode) in &snap.rules {
+            fp = fnv_update(fp, ip.as_bytes());
+            fp = fnv_update(fp, &mode.id().to_le_bytes());
+        }
+        if LAST_ADBLOCK_FP.swap(fp, Ordering::Relaxed) != fp {
+            ui_win.set_adblock_top_domains(slint::ModelRc::new(slint::VecModel::from(
+                snap.top_domains
+                    .iter()
+                    .map(|item| crate::AdStatItem {
+                        label: item.label.clone().into(),
+                        count: sat_i32_u64(item.count),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            ui_win.set_adblock_top_clients(slint::ModelRc::new(slint::VecModel::from(
+                snap.top_clients
+                    .iter()
+                    .map(|item| crate::AdStatItem {
+                        label: item.label.clone().into(),
+                        count: sat_i32_u64(item.count),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            ui_win.set_adblock_hourly(slint::ModelRc::new(slint::VecModel::from(
+                snap.hourly
+                    .iter()
+                    .map(|item| crate::AdStatItem {
+                        label: item.label.clone().into(),
+                        count: sat_i32_u64(item.count),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            ui_win.set_adblock_rules(slint::ModelRc::new(slint::VecModel::from(
+                snap.rules
+                    .iter()
+                    .map(|(ip, mode)| crate::ClientRuleItem {
+                        ip: ip.clone().into(),
+                        mode: mode.localized_label().into(),
+                        mode_id: mode.id(),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+        }
     }
 
     if ui_win.get_active_tab() == 10 {
@@ -204,19 +231,27 @@ pub fn refresh_ui_state(ui_win: &crate::AppWindow, s: &Arc<AppState>) {
         ui_win.set_av_lock_active(s.realtime_guard.is_lock_active());
         ui_win.set_av_signature_count(sat_i32_usize(crate::modules::security::signatures::count()));
         let entries = crate::modules::security::file_quarantine::list();
-        ui_win.set_av_quarantine_list(slint::ModelRc::new(slint::VecModel::from(
-            entries
-                .iter()
-                .map(|entry| crate::QuarantineItem {
-                    entry_id: entry.id.clone().into(),
-                    original_name: entry.original_name.clone().into(),
-                    original_path: entry.original_path.clone().into(),
-                    reason: entry.reason.clone().into(),
-                    quarantined_at: entry.quarantined_at.clone().into(),
-                    size_kb: sat_i32_u64(entry.size / 1024),
-                })
-                .collect::<Vec<_>>(),
-        )));
+        let mut fp: u64 = 0xcbf29ce484222325;
+        for entry in &entries {
+            fp = fnv_update(fp, entry.id.as_bytes());
+            fp = fnv_update(fp, entry.reason.as_bytes());
+            fp = fnv_update(fp, &entry.size.to_le_bytes());
+        }
+        if LAST_AV_FP.swap(fp, Ordering::Relaxed) != fp {
+            ui_win.set_av_quarantine_list(slint::ModelRc::new(slint::VecModel::from(
+                entries
+                    .iter()
+                    .map(|entry| crate::QuarantineItem {
+                        entry_id: entry.id.clone().into(),
+                        original_name: entry.original_name.clone().into(),
+                        original_path: entry.original_path.clone().into(),
+                        reason: entry.reason.clone().into(),
+                        quarantined_at: entry.quarantined_at.clone().into(),
+                        size_kb: sat_i32_u64(entry.size / 1024),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+        }
     }
 
     refresh_config_and_texts(
@@ -405,9 +440,105 @@ pub fn apply_remote_snapshot(
         2 => apply_remote_monitor_tab(ui_win, snap),
         #[cfg(feature = "admin")]
         5 => apply_remote_admin_tab(ui_win, snap),
+        7 => apply_remote_ram_tab(ui_win, snap),
         9 => apply_remote_adblock_tab(ui_win, snap),
         10 => apply_remote_av_tab(ui_win, snap),
+        16 | 17 => apply_remote_hw_map_tabs(ui_win, snap),
         _ => {}
+    }
+}
+
+fn apply_remote_ram_tab(ui_win: &crate::AppWindow, snap: &CoreSnapshot) {
+    if let Some(b) = &snap.ram_map {
+        ui_win.set_ram_total_mb(b.total_mb as f32);
+        ui_win.set_ram_available_mb(b.available_mb as f32);
+        ui_win.set_ram_active_mb(b.active_mb as f32);
+        ui_win.set_ram_standby_mb(b.standby_mb as f32);
+        ui_win.set_ram_modified_mb(b.modified_mb as f32);
+        ui_win.set_ram_free_mb(b.free_mb as f32);
+        ui_win.set_ram_zero_mb(b.zero_mb as f32);
+        ui_win.set_ram_page_cache_mb(b.page_cache_mb as f32);
+        ui_win.set_ram_kernel_mb(b.kernel_mb as f32);
+        ui_win.set_ram_commit_mb(b.commit_mb as f32);
+        ui_win.set_ram_commit_limit_mb(b.commit_limit_mb as f32);
+        ui_win.set_ram_lists_available(b.lists_available);
+    }
+}
+
+fn apply_remote_hw_map_tabs(ui_win: &crate::AppWindow, snap: &CoreSnapshot) {
+    if let Some(cpu) = &snap.cpu_map {
+        ui_win.set_cpu_map_logical_cores(sat_i32_usize(cpu.logical_cores));
+        ui_win.set_cpu_map_physical_cores(sat_i32_usize(cpu.physical_cores));
+        ui_win.set_cpu_map_total_pct(cpu.total_cpu_pct);
+        ui_win.set_cpu_map_avg_mhz(sat_i32_u32(cpu.avg_mhz));
+        ui_win.set_cpu_map_protected_count(sat_i32_usize(cpu.protected_count));
+        ui_win.set_cpu_map_top_anomaly(sat_i32_u32(cpu.top_anomaly_score));
+        let procs: Vec<crate::CpuProcessItem> = cpu
+            .processes
+            .iter()
+            .take(64)
+            .map(|p| crate::CpuProcessItem {
+                pid: sat_i32_u32(p.pid),
+                name: p.name.as_str().into(),
+                exe_path: "".into(),
+                access_label: p.access.as_str().into(),
+                signer_label: p.signer.as_str().into(),
+                cpu_pct: p.cpu_pct,
+                threads: 0,
+                anomaly_score: sat_i32_u32(p.anomaly_score),
+                reasons: p.reasons.as_str().into(),
+                can_mitigate: p.access == "Accessible"
+                    && p.signer != "MicrosoftSigned"
+                    && !crate::modules::rammap::is_critical_process(p.pid, &p.name),
+                is_isolated: false,
+            })
+            .collect();
+        ui_win.set_cpu_map_processes(ModelRc::new(VecModel::from(procs)));
+    }
+    if let Some(gpu) = &snap.gpu_map {
+        ui_win.set_gpu_map_nvml_available(gpu.nvml_available);
+        ui_win.set_gpu_map_top_anomaly(sat_i32_u32(gpu.top_anomaly_score));
+        let adapters: Vec<crate::GpuAdapterItem> = gpu
+            .adapters
+            .iter()
+            .enumerate()
+            .map(|(i, a)| crate::GpuAdapterItem {
+                index: sat_i32_usize(i),
+                description: a.description.as_str().into(),
+                vendor_name: "".into(),
+                luid_hex: a.luid_hex.as_str().into(),
+                is_software: false,
+                is_discrete: false,
+                vram_used_mb: a.vram_used_mb,
+                vram_total_mb: a.vram_total_mb,
+                d3d_util_pct: a.d3d_util_pct,
+                compute_util_pct: a.compute_util_pct,
+                telemetry_extra: "".into(),
+            })
+            .collect();
+        ui_win.set_gpu_map_adapters(ModelRc::new(VecModel::from(adapters)));
+        let procs: Vec<crate::GpuProcessItem> = gpu
+            .processes
+            .iter()
+            .take(64)
+            .map(|p| crate::GpuProcessItem {
+                pid: sat_i32_u32(p.pid),
+                name: p.name.as_str().into(),
+                exe_path: "".into(),
+                adapter_name: "".into(),
+                access_label: p.access.as_str().into(),
+                eng_3d_pct: p.gpu_3d_pct,
+                eng_compute_pct: p.gpu_compute_pct,
+                vram_mb: p.vram_mb,
+                anomaly_score: sat_i32_u32(p.anomaly_score),
+                reasons: p.reasons.as_str().into(),
+                can_mitigate: p.access == "Accessible"
+                    && p.signer != "MicrosoftSigned"
+                    && !crate::modules::rammap::is_critical_process(p.pid, &p.name),
+                is_isolated: false,
+            })
+            .collect();
+        ui_win.set_gpu_map_processes(ModelRc::new(VecModel::from(procs)));
     }
 }
 
@@ -571,8 +702,9 @@ fn apply_remote_admin_tab(ui_win: &crate::AppWindow, snap: &CoreSnapshot) {
     }
     LAST_ADMIN_REMOTE_MS.store(now_ms, Ordering::Relaxed);
 
+    let admin_ui = ui_win.global::<crate::AdminState>();
     if let Some(proximity) = &snap.proximity {
-        ui_win.set_proximity_devices_count(sat_i32_usize(proximity.len()));
+        admin_ui.set_proximity_devices_count(sat_i32_usize(proximity.len()));
         let models: Vec<crate::ProximityDeviceItem> = proximity
             .iter()
             .map(|d| crate::ProximityDeviceItem {
@@ -590,12 +722,12 @@ fn apply_remote_admin_tab(ui_win: &crate::AppWindow, snap: &CoreSnapshot) {
                 open_ports_str: d.open_ports_str.as_str().into(),
             })
             .collect();
-        ui_win.set_proximity_devices(ModelRc::new(VecModel::from(models)));
+        admin_ui.set_proximity_devices(ModelRc::new(VecModel::from(models)));
     }
     if let Some(behaviors) = &snap.behaviors {
-        ui_win.set_behavior_profiles_count(sat_i32_usize(behaviors.len()));
-        ui_win.set_high_risk_count(sat_i32_u64(snap.high_risk_count));
-        ui_win.set_wifi_nodes_count(sat_i32_u64(snap.wifi_nodes_count));
+        admin_ui.set_behavior_profiles_count(sat_i32_usize(behaviors.len()));
+        admin_ui.set_high_risk_count(sat_i32_u64(snap.high_risk_count));
+        admin_ui.set_wifi_nodes_count(sat_i32_u64(snap.wifi_nodes_count));
         let models: Vec<crate::BehaviorProfileItem> = behaviors
             .iter()
             .map(|p| crate::BehaviorProfileItem {
@@ -610,10 +742,10 @@ fn apply_remote_admin_tab(ui_win: &crate::AppWindow, snap: &CoreSnapshot) {
                 last_seen: p.last_seen.as_str().into(),
             })
             .collect();
-        ui_win.set_behavior_profiles(ModelRc::new(VecModel::from(models)));
+        admin_ui.set_behavior_profiles(ModelRc::new(VecModel::from(models)));
     }
     if let Some(attacks) = &snap.attacks {
-        ui_win.set_active_attacks_count(sat_i32_usize(attacks.len()));
+        admin_ui.set_active_attacks_count(sat_i32_usize(attacks.len()));
         let models: Vec<crate::AttackHistoryItem> = attacks
             .iter()
             .map(|e| crate::AttackHistoryItem {
@@ -629,7 +761,7 @@ fn apply_remote_admin_tab(ui_win: &crate::AppWindow, snap: &CoreSnapshot) {
                 is_warning: e.mode == crate::modules::local::attack::MODE_WARNING,
             })
             .collect();
-        ui_win.set_attack_history(ModelRc::new(VecModel::from(models)));
+        admin_ui.set_attack_history(ModelRc::new(VecModel::from(models)));
     }
     if let Some(cameras) = &snap.cameras {
         let models: Vec<crate::CameraItem> = cameras
@@ -646,7 +778,7 @@ fn apply_remote_admin_tab(ui_win: &crate::AppWindow, snap: &CoreSnapshot) {
                 resolution: "-".into(),
             })
             .collect();
-        ui_win.set_camera_list(ModelRc::new(VecModel::from(models)));
+        admin_ui.set_camera_list(ModelRc::new(VecModel::from(models)));
     }
 }
 

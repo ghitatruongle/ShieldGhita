@@ -87,11 +87,11 @@ export component MonitorTab inherits Rectangle {
                             clicked => { root.export-logs(); }
                         }
                         if root.monitor-subview-mode == 1 : Button {
-                            text: I18n.t("🗑️ Xóa log", "🗑️ Clear Logs", "🗑️ 清空日志");
+                            text: I18n.t("🗑 Xóa log", "🗑 Clear Logs", "🗑 清空日志");
                             clicked => { root.clear-logs(); }
                         }
                         if root.monitor-subview-mode == 2 : Button {
-                            text: I18n.t("🗑️ Xóa console log", "🗑️ Clear Console", "🗑️ 清空控制台");
+                            text: I18n.t("🗑 Xóa console log", "🗑 Clear Console", "🗑 清空控制台");
                             clicked => { root.clear-console-logs(); }
                         }
                     }
@@ -126,19 +126,22 @@ export component MonitorTab inherits Rectangle {
                                 padding-left: 12px;
                                 padding-right: 12px;
                                 spacing: 14px;
-                                alignment: start;
 
                                 Text { text: "🚀 " + grp.process-name; font-size: 13px; font-weight: 700; color: Theme.accent; vertical-alignment: center; min-width: 180px; overflow: elide; }
                                 Text { text: "PID: " + grp.pid; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; min-width: 70px; }
 
-                                Rectangle {
-                                    width: 95px;
-                                    height: 22px;
-                                    border-radius: 11px;
-                                    background: Theme.accent-solid;
-                                    HorizontalLayout {
-                                        alignment: center;
-                                        Text { text: grp.connection-count + (I18n.t(" kết nối", " conns", " 个连接")); font-size: 11px; font-weight: 700; color: Theme.white; vertical-alignment: center; }
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 95px;
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: Theme.accent-solid;
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            Text { text: grp.connection-count + (I18n.t(" kết nối", " conns", " 个连接")); font-size: 11px; font-weight: 700; color: Theme.white; vertical-alignment: center; }
+                                        }
                                     }
                                 }
 
@@ -165,7 +168,6 @@ export component MonitorTab inherits Rectangle {
                                 padding-left: 12px;
                                 padding-right: 12px;
                                 spacing: 14px;
-                                alignment: start;
 
                                 Text { text: "🚀 " + conn.process-name; font-size: 13px; font-weight: 700; color: Theme.accent; vertical-alignment: center; min-width: 180px; overflow: elide; }
                                 Text { text: "PID: " + conn.pid; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; min-width: 70px; }
@@ -195,29 +197,36 @@ export component MonitorTab inherits Rectangle {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 spacing: 10px;
-                                alignment: start;
 
                                 Text { text: glog.domain; font-size: 13px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
 
-                                Rectangle {
-                                    width: 95px;
-                                    height: 22px;
-                                    border-radius: 11px;
-                                    background: Theme.accent-solid;
-                                    HorizontalLayout {
-                                        alignment: center;
-                                        Text { text: glog.total-queries + (I18n.t(" truy vấn", " queries", " 次查询")); font-size: 11px; font-weight: 700; color: Theme.white; vertical-alignment: center; }
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 95px;
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: Theme.accent-solid;
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            Text { text: glog.total-queries + (I18n.t(" truy vấn", " queries", " 次查询")); font-size: 11px; font-weight: 700; color: Theme.white; vertical-alignment: center; }
+                                        }
                                     }
                                 }
 
-                                if glog.blocked-queries > 0 : Rectangle {
-                                    width: 95px;
-                                    height: 22px;
-                                    border-radius: 11px;
-                                    background: Theme.danger-solid;
-                                    HorizontalLayout {
-                                        alignment: center;
-                                        Text { text: glog.blocked-queries + (I18n.t(" bị chặn", " blocked", " 次拦截")); font-size: 11px; font-weight: 700; color: Theme.white; vertical-alignment: center; }
+                                if glog.blocked-queries > 0 : VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 95px;
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: Theme.danger-solid;
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            Text { text: glog.blocked-queries + (I18n.t(" bị chặn", " blocked", " 次拦截")); font-size: 11px; font-weight: 700; color: Theme.white; vertical-alignment: center; }
+                                        }
                                     }
                                 }
 
@@ -243,7 +252,6 @@ export component MonitorTab inherits Rectangle {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 spacing: 10px;
-                                alignment: start;
 
                                 Text { text: log.timestamp; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; min-width: 80px; }
                                 Text {
@@ -276,7 +284,6 @@ export component MonitorTab inherits Rectangle {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 spacing: 8px;
-                                alignment: start;
 
                                 Text { text: clog.time; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; min-width: 70px; }
                                 Text {

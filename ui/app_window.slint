@@ -8,9 +8,12 @@ import {
     AdStatItem, ClientRuleItem, VulnFindingItem, QuarantineItem,
     WifiNetworkItem, PentestFindingItem, WifiFindingItem, PersistenceItem,
     RadioDeviceItem, RadioStationItem,
+    CpuCoreItem, CpuProcessItem, GpuAdapterItem, GpuProcessItem,
 } from "common.slint";
 import { TabButton, StatCard, Spinner } from "widgets.slint";
 import { RamMapTab } from "rammap.slint";
+import { CpuMapTab } from "cpu_map.slint";
+import { GpuMapTab } from "gpu_map.slint";
 import { FileAnalyzerTab } from "file_analyzer.slint";
 import { AdBlockStatsTab } from "adblock_stats.slint";
 import { AntivirusTab } from "antivirus.slint";
@@ -29,17 +32,20 @@ export { LocationThreatItem }
 export { AdStatItem, ClientRuleItem, VulnFindingItem, QuarantineItem }
 export { WifiNetworkItem, PentestFindingItem, WifiFindingItem, PersistenceItem }
 export { RadioDeviceItem, RadioStationItem }
+export { CpuCoreItem, CpuProcessItem, GpuAdapterItem, GpuProcessItem }
 
-import { HeaderBar, TabBar } from "chrome.slint";
+import { HeaderBar, NavRail, DomainSubTabBar } from "chrome.slint";
 import { OnboardingOverlay, ToastPane, UpdateBanner, ServiceBanner } from "tabs/overlays.slint";
-import { AttackModal, CameraModal, ConfirmModal } from "tabs/modals.slint";
+import { ConfirmModal, WifiAllowModal } from "tabs/modals.slint";
 import { OverviewTab } from "tabs/overview.slint";
 import { SecurityTab } from "tabs/security.slint";
 import { MonitorTab } from "tabs/monitor.slint";
 import { FilterRulesTab } from "tabs/filter_rules.slint";
 import { SettingsTab } from "tabs/settings.slint";
-import { AdminSuiteTab } from "tabs/admin_suite.slint";
 import { DiagnosticsTab } from "tabs/diagnostics.slint";
+import { AdminDomainView, AdminModalsHost, AdminState } from "@edition-ui";
+
+export { AdminState }
 
     component TabPane inherits Rectangle {
         in property <int> index;
@@ -86,7 +92,6 @@ export component AppWindow inherits Window {
     in-out property <int> active-rules-count: 0;
     in-out property <int> lan-devices-count: 0;
     in-out property <bool> is-scanning: false;
-    in-out property <bool> is-scanning-cameras: false;
     in-out property <int> threats-blocked-count: 0;
     in-out property <int> security-score: 100;
     in-out property <string> security-score-hint: "";
@@ -103,8 +108,6 @@ export component AppWindow inherits Window {
     animate toast-slide { duration: 200ms; }
     property <float> overlay-fade: root.show-onboarding ? 1.0 : 0.0;
     animate overlay-fade { duration: 120ms; }
-    property <float> attack-modal-fade: root.attack-modal-open ? 1.0 : 0.0;
-    animate attack-modal-fade { duration: 120ms; }
 
     in-out property <float> cpu-usage: 0.0;
     in-out property <float> mem-usage: 0.0;
@@ -145,15 +148,33 @@ export component AppWindow inherits Window {
 
     in-out property <int> active-tab: 0;
     in-out property <bool> is-admin-edition: false;
-    in-out property <image> panel-qr-image;
+    in-out property <bool> service-linked: false;
     in-out property <bool> admin-panel-enabled: true;
-    in-out property <[ProximityDeviceItem]> proximity-devices;
-    in-out property <[BehaviorProfileItem]> behavior-profiles;
-    in-out property <int> admin-subview-mode: 0;
-    in-out property <int> proximity-devices-count: 0;
-    in-out property <int> behavior-profiles-count: 0;
-    in-out property <int> high-risk-count: 0;
-    in-out property <int> wifi-nodes-count: 0;
+    callback request-service-attach();
+
+    in-out property <int> cpu-map-logical-cores: 0;
+    in-out property <int> cpu-map-physical-cores: 0;
+    in-out property <float> cpu-map-total-pct: 0.0;
+    in-out property <int> cpu-map-avg-mhz: 0;
+    in-out property <int> cpu-map-total-procs: 0;
+    in-out property <int> cpu-map-protected-count: 0;
+    in-out property <int> cpu-map-top-anomaly: 0;
+    in-out property <[CpuCoreItem]> cpu-map-cores;
+    in-out property <[CpuProcessItem]> cpu-map-processes;
+    in-out property <string> hw-map-status: "";
+    in-out property <bool> gpu-map-nvml-available: false;
+    in-out property <int> gpu-map-top-anomaly: 0;
+    in-out property <[GpuAdapterItem]> gpu-map-adapters;
+    in-out property <[GpuProcessItem]> gpu-map-processes;
+    callback hw-map-refresh();
+    callback hw-suspend-process(int);
+    callback hw-terminate-process(int);
+    callback hw-isolate-process-net(int);
+    callback hw-unisolate-process-net(int);
+    in-out property <int> proc-confirm-pid: 0;
+    in-out property <string> proc-confirm-action: "";
+    in-out property <string> proc-confirm-name: "";
+    in-out property <string> proc-confirm-path: "";
 
     in-out property <float> ram-total-mb: 0;
     in-out property <float> ram-available-mb: 0;
@@ -329,38 +350,6 @@ export component AppWindow inherits Window {
     callback harden-fix(string);
     callback harden-rollback(string);
 
-    in-out property <bool> attack-modal-open: false;
-    in-out property <int> attack-modal-tab: 2;
-    in-out property <string> attack-target-ip: "";
-    in-out property <string> attack-target-name: "";
-    in-out property <string> attack-target-mac: "";
-    in-out property <string> attack-target-vendor: "";
-    in-out property <int> attack-mode: 1;
-    in-out property <int> attack-duration-min: 15;
-    in-out property <string> attack-message: "";
-    in-out property <[AttackHistoryItem]> attack-history;
-    in-out property <int> active-attacks-count: 0;
-    in-out property <[CameraItem]> camera-list;
-
-    in-out property <bool> camera-live-modal-open: false;
-    in-out property <image> camera-live-frame;
-    in-out property <string> camera-live-title: "";
-    in-out property <string> camera-live-ip: "";
-    in-out property <string> camera-live-vendor: "";
-    in-out property <string> camera-live-rtsp: "";
-    in-out property <string> camera-live-status: "";
-    in-out property <string> camera-live-user: "admin";
-    in-out property <string> camera-live-pass: "";
-    in-out property <bool> camera-live-is-playing: false;
-    in-out property <bool> camera-live-has-frame: false;
-    in-out property <string> camera-security-status: "";
-    in-out property <bool> camera-unlock-optin: false;
-    in-out property <bool> camera-unlock-busy: false;
-    in-out property <string> camera-unlock-status: "";
-    in-out property <string> camera-save-user: "";
-    in-out property <string> camera-save-pass: "";
-    in-out property <bool> camera-security-is-vulnerable: false;
-
     in-out property <[DnsBenchmarkItem]> dns-benchmarks;
     in-out property <bool> is-running-benchmark: false;
     in-out property <float> net-down-mbps: 0;
@@ -432,20 +421,6 @@ export component AppWindow inherits Window {
     callback filter-logs-by-ip(string);
     callback dismiss-toast();
     callback open-latest-release();
-    callback trigger-proximity-scan();
-    callback refresh-admin-data();
-    callback launch-attack(string, string, string, int, int);
-    callback cancel-attack(string);
-    callback scan-cameras();
-    callback open-camera-stream(string);
-    callback copy-camera-url(string);
-    callback start-camera-live-stream(string, string, string);
-    callback stop-camera-live-stream();
-    callback audit-camera-security(string);
-    callback camera-unlock-advanced(string);
-    callback save-camera-credential(string, string, string);
-    callback save-camera-snapshot(string);
-    callback send-camera-ptz(string);
     callback toggle-minimize-to-tray-on-minimize(bool);
     callback toggle-start-hidden-in-tray(bool);
     callback run-speed-test();
@@ -490,19 +465,34 @@ export component AppWindow inherits Window {
         app-version <=> root.app-version;
         cpu-usage <=> root.cpu-usage;
         is-admin-edition <=> root.is-admin-edition;
+        service-linked <=> root.service-linked;
         live-traffic-rate <=> root.live-traffic-rate;
         mem-usage <=> root.mem-usage;
         open-latest-release() => { root.open-latest-release(); }
+        open-settings() => { root.active-tab = 4; }
         protection-enabled <=> root.protection-enabled;
         security-score <=> root.security-score;
         security-score-hint <=> root.security-score-hint;
         status-text <=> root.status-text;
     }
 
-    TabBar {
-        active-tab <=> root.active-tab;
-        is-admin-edition: root.is-admin-edition;
-    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 12px;
+
+        NavRail {
+            active-tab <=> root.active-tab;
+            is-admin-edition: root.is-admin-edition;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+
+            if root.active-tab != 0 && root.active-tab != 4 && root.active-tab != 5 : DomainSubTabBar {
+                active-tab <=> root.active-tab;
+                is-admin-edition: root.is-admin-edition;
+            }
 
         Rectangle {
             vertical-stretch: 1;
@@ -646,46 +636,10 @@ export component AppWindow inherits Window {
             index: 5;
             active-tab <=> root.active-tab;
             extra-visible: root.is-admin-edition;
-            AdminSuiteTab {
-                    active-attacks-count <=> root.active-attacks-count;
-                    admin-subview-mode <=> root.admin-subview-mode;
-                    attack-duration-min <=> root.attack-duration-min;
-                    attack-history <=> root.attack-history;
-                    attack-message <=> root.attack-message;
-                    attack-modal-open <=> root.attack-modal-open;
-                    attack-modal-tab <=> root.attack-modal-tab;
-                    attack-mode <=> root.attack-mode;
-                    attack-target-ip <=> root.attack-target-ip;
-                    attack-target-mac <=> root.attack-target-mac;
-                    attack-target-name <=> root.attack-target-name;
-                    attack-target-vendor <=> root.attack-target-vendor;
-                    behavior-profiles <=> root.behavior-profiles;
-                    behavior-profiles-count <=> root.behavior-profiles-count;
-                    camera-list <=> root.camera-list;
-                    camera-live-has-frame <=> root.camera-live-has-frame;
-                    camera-live-ip <=> root.camera-live-ip;
-                    camera-live-modal-open <=> root.camera-live-modal-open;
-                    camera-live-rtsp <=> root.camera-live-rtsp;
-                    camera-live-status <=> root.camera-live-status;
-                    camera-live-title <=> root.camera-live-title;
-                    camera-live-vendor <=> root.camera-live-vendor;
-                    camera-security-status <=> root.camera-security-status;
-                    cancel-attack(v) => { root.cancel-attack(v); }
-                    copy-camera-url(v) => { root.copy-camera-url(v); }
-                    export-config-backup() => { root.export-config-backup(); }
-                    high-risk-count <=> root.high-risk-count;
-                    host-lan-ip <=> root.host-lan-ip;
-                    import-config-backup() => { root.import-config-backup(); }
-                    is-scanning-cameras <=> root.is-scanning-cameras;
-                    open-camera-stream(v) => { root.open-camera-stream(v); }
-                    panel-qr-image <=> root.panel-qr-image;
-                    proximity-devices <=> root.proximity-devices;
-                    proximity-devices-count <=> root.proximity-devices-count;
-                    refresh-admin-data() => { root.refresh-admin-data(); }
-                    scan-cameras() => { root.scan-cameras(); }
-                    start-camera-live-stream(v, a, b) => { root.start-camera-live-stream(v, a, b); }
-                    trigger-proximity-scan() => { root.trigger-proximity-scan(); }
-                    wifi-nodes-count <=> root.wifi-nodes-count;
+            AdminDomainView {
+                host-lan-ip <=> root.host-lan-ip;
+                export-config-backup() => { root.export-config-backup(); }
+                import-config-backup() => { root.import-config-backup(); }
             }
         }
 
@@ -999,7 +953,62 @@ export component AppWindow inherits Window {
                     radio-volume-set(value) => { root.radio-volume-set(value); }
                 }
             }
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                visible: root.active-tab == 16;
+                opacity: root.active-tab == 16 ? 1.0 : 0.0;
+                animate opacity { duration: 120ms; }
+                CpuMapTab {
+                    logical-cores: root.cpu-map-logical-cores;
+                    physical-cores: root.cpu-map-physical-cores;
+                    total-cpu-pct: root.cpu-map-total-pct;
+                    avg-mhz: root.cpu-map-avg-mhz;
+                    total-processes: root.cpu-map-total-procs;
+                    protected-count: root.cpu-map-protected-count;
+                    top-anomaly-score: root.cpu-map-top-anomaly;
+                    cores: root.cpu-map-cores;
+                    processes: root.cpu-map-processes;
+                    status-text: root.hw-map-status;
+                    refresh-now => { root.hw-map-refresh(); }
+                    request-process-action(pid, action, name, exe-path) => {
+                        root.proc-confirm-pid = pid;
+                        root.proc-confirm-action = action;
+                        root.proc-confirm-name = name;
+                        root.proc-confirm-path = exe-path;
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                visible: root.active-tab == 17;
+                opacity: root.active-tab == 17 ? 1.0 : 0.0;
+                animate opacity { duration: 120ms; }
+                GpuMapTab {
+                    nvml-available: root.gpu-map-nvml-available;
+                    top-anomaly-score: root.gpu-map-top-anomaly;
+                    adapters: root.gpu-map-adapters;
+                    processes: root.gpu-map-processes;
+                    status-text: root.hw-map-status;
+                    refresh-now => { root.hw-map-refresh(); }
+                    request-process-action(pid, action, name, exe-path) => {
+                        root.proc-confirm-pid = pid;
+                        root.proc-confirm-action = action;
+                        root.proc-confirm-name = name;
+                        root.proc-confirm-path = exe-path;
+                    }
+                }
+            }
         }
+        }
+    }
     }
     ServiceBanner {
         x: 0; y: 0; width: 100%; height: 100%;
@@ -1007,54 +1016,29 @@ export component AppWindow inherits Window {
         service-switch-local() => { root.service-switch-local(); }
     }
 
-    AttackModal {
+    AdminModalsHost {
         x: 0; y: 0; width: 100%; height: 100%;
-        attack-duration-min <=> root.attack-duration-min;
-        attack-message <=> root.attack-message;
-        attack-modal-fade: root.attack-modal-fade;
-        attack-modal-open <=> root.attack-modal-open;
-        attack-modal-tab <=> root.attack-modal-tab;
-        attack-mode <=> root.attack-mode;
-        attack-target-ip <=> root.attack-target-ip;
-        attack-target-mac <=> root.attack-target-mac;
-        attack-target-name <=> root.attack-target-name;
-        attack-target-vendor <=> root.attack-target-vendor;
-        is-admin-edition <=> root.is-admin-edition;
-        launch-attack(v, a, b, c, d) => { root.launch-attack(v, a, b, c, d); }
     }
 
-    CameraModal {
+    WifiAllowModal {
         x: 0; y: 0; width: 100%; height: 100%;
-        audit-camera-security(v) => { root.audit-camera-security(v); }
-        camera-live-frame <=> root.camera-live-frame;
-        camera-live-has-frame <=> root.camera-live-has-frame;
-        camera-live-ip <=> root.camera-live-ip;
-        camera-live-modal-open <=> root.camera-live-modal-open;
-        camera-live-rtsp <=> root.camera-live-rtsp;
-        camera-live-status <=> root.camera-live-status;
-        camera-live-title <=> root.camera-live-title;
-        camera-save-pass <=> root.camera-save-pass;
-        camera-save-user <=> root.camera-save-user;
-        camera-security-is-vulnerable <=> root.camera-security-is-vulnerable;
-        camera-security-status <=> root.camera-security-status;
-        camera-unlock-optin <=> root.camera-unlock-optin;
-        camera-unlock-busy <=> root.camera-unlock-busy;
-        camera-unlock-status <=> root.camera-unlock-status;
-        camera-unlock-advanced(v) => { root.camera-unlock-advanced(v); }
-        is-admin-edition <=> root.is-admin-edition;
-        open-camera-stream(v) => { root.open-camera-stream(v); }
-        save-camera-credential(v, a, b) => { root.save-camera-credential(v, a, b); }
-        save-camera-snapshot(v) => { root.save-camera-snapshot(v); }
-        send-camera-ptz(v) => { root.send-camera-ptz(v); }
-        start-camera-live-stream(v, a, b) => { root.start-camera-live-stream(v, a, b); }
-        stop-camera-live-stream() => { root.stop-camera-live-stream(); }
+        open <=> root.wifi-allow-modal-open;
+        confirm(v) => { root.wifi-probe-allow-unknown-confirm(v); }
     }
 
     ConfirmModal {
         x: 0; y: 0; width: 100%; height: 100%;
         initial-panel-password <=> root.initial-panel-password;
         quarantine-target <=> root.quarantine-target;
+        proc-confirm-pid <=> root.proc-confirm-pid;
+        proc-confirm-action <=> root.proc-confirm-action;
+        proc-confirm-name <=> root.proc-confirm-name;
+        proc-confirm-path <=> root.proc-confirm-path;
         toggle-device-quarantine(v, a) => { root.toggle-device-quarantine(v, a); }
+        hw-suspend-process(pid) => { root.hw-suspend-process(pid); }
+        hw-terminate-process(pid) => { root.hw-terminate-process(pid); }
+        hw-isolate-process-net(pid) => { root.hw-isolate-process-net(pid); }
+        hw-unisolate-process-net(pid) => { root.hw-unisolate-process-net(pid); }
     }
 
 }

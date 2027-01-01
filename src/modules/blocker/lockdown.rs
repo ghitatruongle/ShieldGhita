@@ -1,5 +1,14 @@
 pub(super) const PERMIT_WEIGHT: u8 = 15;
+pub(super) const CONTAINMENT_WEIGHT: u8 = 15;
 pub(super) const BLOCK_WEIGHT: u8 = 0;
+
+pub(super) const LATERAL_PORTS: [u16; 9] = [22, 135, 137, 138, 139, 445, 3389, 5985, 5986];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LockdownProfile {
+    StandardLockdown,
+    RansomwareContainment,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Layer {
@@ -102,6 +111,7 @@ pub(super) enum Rule {
     BlockAll(Layer),
     PermitV4(Layer, usize),
     PermitV6(Layer, usize),
+    BlockLateralPort(Layer, u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +142,17 @@ pub(super) fn plan() -> Vec<Rule> {
             }
         }
     }
+    rules
+}
+
+pub(super) fn plan_ransomware_containment() -> Vec<Rule> {
+    let mut rules = Vec::with_capacity(LAYERS.len() * LATERAL_PORTS.len() + plan().len());
+    for layer in LAYERS {
+        for port in LATERAL_PORTS {
+            rules.push(Rule::BlockLateralPort(layer, port));
+        }
+    }
+    rules.extend(plan());
     rules
 }
 
@@ -201,6 +222,25 @@ mod tests {
             .iter()
             .find(|range| v6_matches(range, address))
             .map(|range| range.label)
+    }
+
+    #[test]
+    fn test_ransomware_containment_blocks_lateral_ports_first() {
+        let rules = plan_ransomware_containment();
+        let lateral_count = LAYERS.len() * LATERAL_PORTS.len();
+        assert_eq!(rules.len(), lateral_count + 26);
+        assert!(rules[..lateral_count]
+            .iter()
+            .all(|r| matches!(r, Rule::BlockLateralPort(_, _))));
+        assert!(rules[..lateral_count]
+            .iter()
+            .any(|r| matches!(r, Rule::BlockLateralPort(Layer::AuthConnectV4, 445))));
+        assert!(rules[..lateral_count]
+            .iter()
+            .any(|r| matches!(r, Rule::BlockLateralPort(Layer::AuthConnectV4, 3389))));
+        assert!(rules[..lateral_count]
+            .iter()
+            .any(|r| matches!(r, Rule::BlockLateralPort(Layer::AuthConnectV6, 5985))));
     }
 
     #[test]
@@ -341,7 +381,7 @@ mod tests {
             assert!(
                 group[1..].iter().all(|rule| match rule {
                     Rule::PermitV4(owner, _) | Rule::PermitV6(owner, _) => *owner == layer,
-                    Rule::BlockAll(_) => false,
+                    Rule::BlockAll(_) | Rule::BlockLateralPort(_, _) => false,
                 }),
                 "{layer:?} permits must follow its own block-all rule"
             );
@@ -354,7 +394,7 @@ mod tests {
     fn plan_keeps_address_families_on_matching_layers() {
         for rule in plan() {
             match rule {
-                Rule::BlockAll(_) => {}
+                Rule::BlockAll(_) | Rule::BlockLateralPort(_, _) => {}
                 Rule::PermitV4(layer, index) => {
                     assert!(layer.is_ipv4(), "{layer:?} must not take an IPv4 permit");
                     assert!(index < PERMIT_V4.len());
@@ -380,7 +420,7 @@ mod tests {
                 .iter()
                 .filter(|rule| match rule {
                     Rule::PermitV4(owner, _) | Rule::PermitV6(owner, _) => *owner == layer,
-                    Rule::BlockAll(_) => false,
+                    Rule::BlockAll(_) | Rule::BlockLateralPort(_, _) => false,
                 })
                 .count();
             let expected = if layer.is_ipv4() {
@@ -409,6 +449,7 @@ mod tests {
             Rule::BlockAll(_) => 0,
             Rule::PermitV4(_, index) => *index as u64,
             Rule::PermitV6(_, index) => *index as u64,
+            Rule::BlockLateralPort(_, port) => *port as u64,
         }
     }
 

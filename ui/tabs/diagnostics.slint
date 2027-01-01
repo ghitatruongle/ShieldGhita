@@ -22,7 +22,6 @@ component DnsBenchmarkRow inherits Rectangle {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 14px;
-        alignment: center;
 
         VerticalLayout {
             alignment: center;
@@ -33,15 +32,19 @@ component DnsBenchmarkRow inherits Rectangle {
 
         Rectangle { horizontal-stretch: 1; }
 
-        if item.is-fastest : Rectangle {
-            height: 22px;
-            border-radius: 11px;
-            background: Theme.success-solid;
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                alignment: center;
-                Text { text: I18n.t4("⚡ NHANH NHẤT", "⚡ FASTEST", "⚡ 最快", "⚡ САМЫЙ БЫСТРЫЙ"); font-size: 10px; font-weight: 800; color: Theme.white; vertical-alignment: center; }
+        if item.is-fastest : VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                height: 22px;
+                border-radius: 11px;
+                background: Theme.success-solid;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    alignment: center;
+                    Text { text: I18n.t4("⚡ NHANH NHẤT", "⚡ FASTEST", "⚡ 最快", "⚡ САМЫЙ БЫСТРЫЙ"); font-size: 10px; font-weight: 800; color: Theme.white; vertical-alignment: center; }
+                }
             }
         }
 
@@ -107,6 +110,7 @@ export component DiagnosticsTab inherits Rectangle {
                             font-weight: 600;
                             color: Theme.text-secondary;
                             vertical-alignment: center;
+                            wrap: word-wrap;
                         }
                     }
 
@@ -161,6 +165,7 @@ export component DiagnosticsTab inherits Rectangle {
                             font-size: 12px;
                             color: Theme.text-muted;
                             horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
 
                         ListView {
@@ -388,7 +393,6 @@ export component DiagnosticsTab inherits Rectangle {
                                 padding-left: 14px;
                                 padding-right: 14px;
                                 spacing: 10px;
-                                alignment: center;
                                 Text { text: "📊 " + root.ping-result.status-text; font-size: 12px; font-weight: 800; color: Theme.indigo-text; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; }
                                 Text { text: root.ping-result.details; font-size: 11px; color: Theme.text-soft; vertical-alignment: center; }

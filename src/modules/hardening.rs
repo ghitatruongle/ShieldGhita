@@ -142,15 +142,35 @@ fn audit_run_keys(findings: &mut Vec<VulnFinding>) {
 fn audit_run_keys(_findings: &mut Vec<VulnFinding>) {}
 
 #[cfg(windows)]
-fn audit_scheduled_tasks(findings: &mut Vec<VulnFinding>) {
-    let output = crate::modules::system::dns_manager::silent_command("schtasks")
-        .args(["/query", "/fo", "csv", "/nh"])
-        .output();
-    let Ok(out) = output else {
+fn count_task_cache_leaves(key: &str, depth: usize, count: &mut usize) {
+    if depth > 8 || *count >= 2000 {
         return;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let count = text.lines().filter(|line| !line.trim().is_empty()).count();
+    }
+    let children = crate::modules::system::win32_reg::reg_enum_subkeys(key);
+    if children.is_empty() {
+        if depth > 0 {
+            *count += 1;
+        }
+        return;
+    }
+    for child in children {
+        let next = format!("{key}\\{child}");
+        if crate::modules::system::win32_reg::reg_read_string(&next, "Id").is_some() {
+            *count += 1;
+        } else {
+            count_task_cache_leaves(&next, depth + 1, count);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn audit_scheduled_tasks(findings: &mut Vec<VulnFinding>) {
+    let mut count = 0usize;
+    count_task_cache_leaves(
+        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree",
+        0,
+        &mut count,
+    );
     if count == 0 {
         return;
     }
@@ -326,25 +346,57 @@ pub fn audit_event_log() -> Vec<VulnFinding> {
     findings
 }
 
+#[cfg(windows)]
 fn count_events(log: &str, event_id: u32, limit: u32) -> Option<usize> {
-    let query = format!("*[System[(EventID={event_id})]]");
-    let output = crate::modules::system::dns_manager::silent_command("wevtutil")
-        .args([
-            "qe",
-            log,
-            &format!("/q:{query}"),
-            &format!("/c:{limit}"),
-            "/rd:true",
-            "/f:xml",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::EventLog::{
+        EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EVT_HANDLE,
+    };
+    let channel_w: Vec<u16> = log.encode_utf16().chain(std::iter::once(0)).collect();
+    let query_str = format!("*[System[(EventID={event_id})]]");
+    let query_w: Vec<u16> = query_str.encode_utf16().chain(std::iter::once(0)).collect();
+    let flags = EvtQueryChannelPath.0 | EvtQueryReverseDirection.0;
+    let query_handle = unsafe {
+        EvtQuery(
+            None,
+            PCWSTR(channel_w.as_ptr()),
+            PCWSTR(query_w.as_ptr()),
+            flags,
+        )
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let marker = format!("<EventID>{event_id}</EventID>");
-    Some(text.matches(&marker).count())
+    .ok()?;
+    let mut total = 0usize;
+    let target = limit as usize;
+    let mut handles = [0isize; 32];
+    while total < target {
+        let mut returned = 0u32;
+        let remaining = (target - total).min(handles.len());
+        let ok = unsafe {
+            EvtNext(
+                query_handle,
+                &mut handles[..remaining],
+                2000,
+                0,
+                &mut returned,
+            )
+        };
+        if ok.is_err() || returned == 0 {
+            break;
+        }
+        for &h in &handles[..returned as usize] {
+            if h != 0 {
+                let _ = unsafe { EvtClose(EVT_HANDLE(h)) };
+            }
+        }
+        total += returned as usize;
+    }
+    let _ = unsafe { EvtClose(query_handle) };
+    Some(total)
+}
+
+#[cfg(not(windows))]
+fn count_events(_log: &str, _event_id: u32, _limit: u32) -> Option<usize> {
+    None
 }
 
 pub fn audit_usb_history() -> Vec<VulnFinding> {

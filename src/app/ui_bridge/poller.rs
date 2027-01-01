@@ -159,16 +159,9 @@ pub fn start(ui: &crate::AppWindow, state: Arc<AppState>, menu_ids: TrayMenuIds)
     let mut tray_hide_armed = false;
     let mut geom_applied = false;
 
-    let mut networks = sysinfo::Networks::new_with_refreshed_list();
     let mut ram_tick: u32 = 0;
     let mut trim_tick: u32 = 0;
     let mut last_auto_clean = Instant::now();
-    // sysinfo 0.30.13 received()/transmitted() already subtract old counters.
-    // Use cumulative totals for our own baseline, avoiding double subtraction
-    // AND repeated stale deltas when Windows GetIfEntry2 fails a refresh.
-    let mut prev_net: std::collections::HashMap<String, (u64, u64)> =
-        std::collections::HashMap::new();
-    let mut prev_net_t: Option<Instant> = None;
     let mut remote_tick: u32 = 0;
     let known_lists_hash = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
@@ -277,58 +270,15 @@ pub fn start(ui: &crate::AppWindow, state: Arc<AppState>, menu_ids: TrayMenuIds)
             }
 
             if visible_now {
-                networks.refresh();
-                // Per-interface rate over the real elapsed tick. Note we keep our
-                // own CUMULATIVE baseline (`total_received/total_transmitted`):
-                // `received()`/`transmitted()` are deltas vs sysinfo's internal
-                // old-counter, so differencing those would double-subtract; and
-                // when GetIfEntry2 fails, sysinfo keeps the STALE delta, which
-                // would re-report the previous tick's traffic forever. A failed
-                // tick yields zero because its cumulative counters are unchanged.
-                let now = Instant::now();
-                let is_first_tick = prev_net_t.is_none();
-                let dt = prev_net_t
-                    .map(|t0| now.duration_since(t0).as_secs_f64().max(0.001))
-                    .unwrap_or(1.0);
-                let mut best_down: f64 = 0.0;
-                let mut best_up: f64 = 0.0;
-                let mut best_name = String::new();
-                for (if_name, data) in &networks {
-                    if if_name.to_lowercase().contains("loopback") {
-                        continue;
-                    }
-                    let (rx, tx) = (data.total_received(), data.total_transmitted());
-                    let (prx, ptx) = prev_net.get(if_name).copied().unwrap_or((rx, tx));
-                    let drx = rx.saturating_sub(prx);
-                    let dtx = tx.saturating_sub(ptx);
-                    let (down, up) = compute_net_rate(drx, dtx, dt, is_first_tick);
-                    if down + up > best_down + best_up {
-                        best_down = down;
-                        best_up = up;
-                        best_name = if_name.clone();
-                    }
+                let snap = crate::modules::telemetry::global_hub().snapshot();
+                ui_win.set_net_down_mbps(snap.best_down_mbps);
+                ui_win.set_net_up_mbps(snap.best_up_mbps);
+                ui_win.set_net_if_name(snap.best_if_name.clone().into());
+
+                let active_tab_now = ui_win.get_active_tab();
+                if active_tab_now == 16 || active_tab_now == 17 {
+                    super::handlers::hw_map::trigger_refresh(ui_weak.clone(), state.clone());
                 }
-                // Snapshot for next tick (prune vanished interfaces).
-                {
-                    let mut next: std::collections::HashMap<String, (u64, u64)> =
-                        std::collections::HashMap::new();
-                    for (if_name, data) in &networks {
-                        next.insert(
-                            if_name.clone(),
-                            (data.total_received(), data.total_transmitted()),
-                        );
-                    }
-                    prev_net = next;
-                    prev_net_t = Some(now);
-                }
-                let (down_mbps, up_mbps) = if is_first_tick {
-                    (0.0, 0.0)
-                } else {
-                    (best_down, best_up)
-                };
-                ui_win.set_net_down_mbps(down_mbps as f32);
-                ui_win.set_net_up_mbps(up_mbps as f32);
-                ui_win.set_net_if_name(best_name.into());
 
                 ram_tick = ram_tick.wrapping_add(1);
                 if ui_win.get_active_tab() == 7 {
@@ -597,6 +547,7 @@ fn track_window_geom(
 /// Pure rate computation: drx/dtx are saturating differences of cumulative
 /// total_received()/total_transmitted() counters, not differences of sysinfo
 /// received()/transmitted() deltas. Suppress the unbaselined first sample.
+#[cfg(test)]
 fn compute_net_rate(drx: u64, dtx: u64, dt_secs: f64, is_first_tick: bool) -> (f64, f64) {
     if is_first_tick || !dt_secs.is_finite() || dt_secs <= 0.0 {
         return (0.0, 0.0);

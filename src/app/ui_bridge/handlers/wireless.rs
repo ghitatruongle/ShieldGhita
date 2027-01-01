@@ -98,26 +98,34 @@ fn register_tls_audit(ui: &crate::AppWindow, state: &Arc<AppState>) {
                 Ok(()) => match crate::modules::pentest::tls_audit::audit(ip, 443).await {
                     Ok(report) => {
                         let days = report.days_until_expiry;
-                        let (severity, note) = if days < 0 {
+                        let (severity, note) = if days < 0 || !report.chain_trusted || !report.hostname_matched {
                             (
-                                "CRITICAL",
-                                crate::modules::i18n::tr4("ĐÃ HẾT HẠN", "EXPIRED", "已过期", "ИСТЁК")
-                                    .to_string(),
+                                if days < 0 { "CRITICAL" } else { "HIGH" },
+                                if days < 0 {
+                                    crate::modules::i18n::tr4("ĐÃ HẾT HẠN", "EXPIRED", "已过期", "ИСТЁК")
+                                        .to_string()
+                                } else {
+                                    report.issues.join("; ")
+                                },
                             )
-                        } else if days < 14 {
+                        } else if days < 14 || report.weak_signature || report.weak_key {
                             (
                                 "HIGH",
-                                format!(
-                                    "{} {} {}",
-                                    crate::modules::i18n::tr4(
-                                        "sắp hết hạn:",
-                                        "expiring soon:",
-                                        "即将过期:",
-                                        "скоро истечёт:"
-                                    ),
-                                    days,
-                                    crate::modules::i18n::tr4("ngày", "days", "天", "дн.")
-                                ),
+                                if days < 14 {
+                                    format!(
+                                        "{} {} {}",
+                                        crate::modules::i18n::tr4(
+                                            "sắp hết hạn:",
+                                            "expiring soon:",
+                                            "即将过期:",
+                                            "скоро истечёт:"
+                                        ),
+                                        days,
+                                        crate::modules::i18n::tr4("ngày", "days", "天", "дн.")
+                                    )
+                                } else {
+                                    report.issues.join("; ")
+                                },
                             )
                         } else {
                             (
@@ -130,13 +138,22 @@ fn register_tls_audit(ui: &crate::AppWindow, state: &Arc<AppState>) {
                                 ),
                             )
                         };
+                        let extra = if report.issues.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", report.issues.join(", "))
+                        };
                         rows.push(crate::PentestFindingItem {
                             target: format!("{ip}:443").into(),
                             category: "TLS certificate".into(),
                             severity: severity.into(),
                             detail: format!(
-                                "{} {} — {}",
-                                report.protocol_version, note, report.fingerprint_sha256
+                                "{} ({}) {}{} — {}",
+                                report.protocol_version,
+                                report.cipher_suite,
+                                note,
+                                extra,
+                                report.fingerprint_sha256
                             )
                             .into(),
                             recommendation: crate::modules::i18n::tr4(

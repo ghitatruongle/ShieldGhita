@@ -14,7 +14,6 @@ component AdStatRow inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 10px;
-        alignment: center;
 
         Text {
             text: item.label;
@@ -50,7 +49,6 @@ component ClientRuleRow inherits Rectangle {
         padding-left: 12px;
         padding-right: 8px;
         spacing: 10px;
-        alignment: center;
 
         Text {
             text: "💻 " + rule.ip;
@@ -103,27 +101,21 @@ export component AdBlockStatsTab inherits Rectangle {
         padding: 14px;
         spacing: 12px;
 
-        HorizontalLayout {
-            spacing: 12px;
-            alignment: center;
+        VerticalLayout {
+            spacing: 2px;
 
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
+            Text {
+                text: I18n.t4("📊 THỐNG KÊ CHẶN QUẢNG CÁO", "📊 AD-BLOCK STATISTICS", "📊 广告拦截统计", "📊 СТАТИСТИКА БЛОКИРОВКИ");
+                font-size: 15px;
+                font-weight: 800;
+                color: Theme.success-strong;
+            }
 
-                Text {
-                    text: I18n.t4("📊 THỐNG KÊ CHẶN QUẢNG CÁO", "📊 AD-BLOCK STATISTICS", "📊 广告拦截统计", "📊 СТАТИСТИКА БЛОКИРОВКИ");
-                    font-size: 15px;
-                    font-weight: 800;
-                    color: Theme.success-strong;
-                }
-
-                Text {
-                    text: I18n.t4("Điều khiển chặn theo từng thiết bị LAN • Tạm dừng có hẹn giờ • Thống kê thời gian thực", "Per-device blocking control • Timed pause • Real-time statistics", "按设备控制拦截 • 定时暂停 • 实时统计", "Управление блокировкой по устройствам • Пауза по таймеру • Статистика в реальном времени");
-                    font-size: 11px;
-                    color: Theme.text-secondary;
-                }
+            Text {
+                text: I18n.t4("Điều khiển chặn theo từng thiết bị LAN • Tạm dừng có hẹn giờ • Thống kê thời gian thực", "Per-device blocking control • Timed pause • Real-time statistics", "按设备控制拦截 • 定时暂停 • 实时统计", "Управление блокировкой по устройствам • Пауза по таймеру • Статистика в реальном времени");
+                font-size: 11px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
             }
         }
 
@@ -189,7 +181,6 @@ export component AdBlockStatsTab inherits Rectangle {
 
         HorizontalLayout {
             spacing: 8px;
-            alignment: center;
 
             Text {
                 text: I18n.t4("⏸ Tạm dừng chặn:", "⏸ Pause blocking:", "⏸ 暂停拦截:", "⏸ Пауза:");
@@ -380,7 +371,6 @@ export component AdBlockStatsTab inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 10px;
-                    alignment: center;
 
                     VerticalLayout {
                         horizontal-stretch: 1;
@@ -388,7 +378,7 @@ export component AdBlockStatsTab inherits Rectangle {
                         spacing: 2px;
 
                         Text {
-                            text: I18n.t4("🎛️ CHẾ ĐỘ CHẶN THEO THIẾT BỊ", "🎛️ PER-DEVICE BLOCKING MODE", "🎛️ 按设备拦截模式", "🎛️ РЕЖИМ ПО УСТРОЙСТВАМ");
+                            text: I18n.t4("⚙ CHẾ ĐỘ CHẶN THEO THIẾT BỊ", "⚙ PER-DEVICE BLOCKING MODE", "⚙ 按设备拦截模式", "⚙ РЕЖИМ ПО УСТРОЙСТВАМ");
                             font-size: 12px;
                             font-weight: 800;
                             color: Theme.mint;
@@ -398,28 +388,41 @@ export component AdBlockStatsTab inherits Rectangle {
                             text: I18n.t4("Tin cậy = không chặn quảng cáo • Nghiêm ngặt = chặn mọi tên miền (khoá mạng con)", "Trusted = no ad blocking • Strict = block all domains (child lock)", "信任 = 不拦截广告 • 严格 = 拦截所有域名（儿童锁）", "Доверенный = без блокировки • Строгий = блокировать всё (родительский контроль)");
                             font-size: 10px;
                             color: Theme.text-secondary;
+                            wrap: word-wrap;
                         }
                     }
 
-                    LineEdit {
-                        width: 150px;
-                        text <=> root.rule-ip-input;
-                        placeholder-text: I18n.t4("IP: 192.168.1.50", "IP: 192.168.1.50", "IP: 192.168.1.50", "IP: 192.168.1.50");
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        LineEdit {
+                            width: 150px;
+                            text <=> root.rule-ip-input;
+                            placeholder-text: I18n.t4("IP: 192.168.1.50", "IP: 192.168.1.50", "IP: 192.168.1.50", "IP: 192.168.1.50");
+                        }
                     }
 
-                    ComboBox {
-                        width: 170px;
-                        model: [
-                            I18n.t4("Mặc định", "Default", "默认", "Обычный"),
-                            I18n.t4("Tin cậy — bỏ chặn", "Trusted — exempt", "信任 — 放行", "Доверенный"),
-                            I18n.t4("Nghiêm ngặt — chặn hết", "Strict — block all", "严格 — 全拦截", "Строгий — всё"),
-                        ];
-                        current-index <=> root.rule-mode;
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        ComboBox {
+                            width: 170px;
+                            model: [
+                                I18n.t4("Mặc định", "Default", "默认", "Обычный"),
+                                I18n.t4("Tin cậy — bỏ chặn", "Trusted — exempt", "信任 — 放行", "Доверенный"),
+                                I18n.t4("Nghiêm ngặt — chặn hết", "Strict — block all", "严格 — 全拦截", "Строгий — всё"),
+                            ];
+                            current-index <=> root.rule-mode;
+                        }
                     }
 
-                    Button {
-                        text: I18n.t4("✚ Áp dụng", "✚ Apply", "✚ 应用", "✚ Применить");
-                        clicked => { root.set-rule(); }
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Button {
+                            text: I18n.t4("✚ Áp dụng", "✚ Apply", "✚ 应用", "✚ Применить");
+                            clicked => { root.set-rule(); }
+                        }
                     }
                 }
 
@@ -430,6 +433,7 @@ export component AdBlockStatsTab inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     vertical-stretch: 1;
+                    wrap: word-wrap;
                 }
 
                 if root.rules.length > 0 : ListView {

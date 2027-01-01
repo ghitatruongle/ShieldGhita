@@ -1,0 +1,228 @@
+import { Button, ScrollView } from "std-widgets.slint";
+import { CpuCoreItem, CpuProcessItem, I18n, Theme } from "common.slint";
+
+export component CpuMapTab inherits Rectangle {
+    in-out property <int> logical-cores: 0;
+    in-out property <int> physical-cores: 0;
+    in-out property <float> total-cpu-pct: 0.0;
+    in-out property <int> avg-mhz: 0;
+    in-out property <int> total-processes: 0;
+    in-out property <int> protected-count: 0;
+    in-out property <int> top-anomaly-score: 0;
+    in-out property <[CpuCoreItem]> cores;
+    in-out property <[CpuProcessItem]> processes;
+    in-out property <string> status-text: "";
+    callback refresh-now();
+    callback request-process-action(int, string, string, string);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: I18n.t4("⚡ Bản đồ CPU & Bất thường", "⚡ CPU Map & Anomaly Detection", "⚡ CPU 图谱与异常检测", "⚡ Карта CPU и аномалии");
+                font-size: 16px;
+                font-weight: 800;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            if root.status-text != "" : Text {
+                text: root.status-text;
+                font-size: 11px;
+                color: Theme.accent;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Button {
+                    text: I18n.t4("🔄 Làm mới", "🔄 Refresh", "🔄 刷新", "🔄 Обновить");
+                    clicked => { root.refresh-now(); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 62px;
+                background: Theme.bg-card;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 8px;
+                    alignment: center;
+                    Text { text: I18n.t4("Tải CPU", "CPU Load", "CPU 负载", "Загрузка CPU"); font-size: 10px; color: Theme.text-muted; }
+                    Text { text: Math.round(root.total-cpu-pct) + "% (" + root.avg-mhz + " MHz)"; font-size: 14px; font-weight: 800; color: Theme.accent; }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 62px;
+                background: Theme.bg-card;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 8px;
+                    alignment: center;
+                    Text { text: I18n.t4("Cấu trúc lõi", "Topology", "核心拓扑", "Топология"); font-size: 10px; color: Theme.text-muted; }
+                    Text { text: root.physical-cores + "C / " + root.logical-cores + "T"; font-size: 14px; font-weight: 800; color: Theme.text-primary; }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 62px;
+                background: Theme.bg-card;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 8px;
+                    alignment: center;
+                    Text { text: I18n.t4("Tiến trình / Hệ thống", "Processes / Protected", "进程 / 受保护", "Процессы / Защищённые"); font-size: 10px; color: Theme.text-muted; }
+                    Text { text: root.total-processes + " / " + root.protected-count; font-size: 14px; font-weight: 800; color: Theme.text-primary; }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 62px;
+                background: root.top-anomaly-score >= 60 ? Theme.danger-bg : (root.top-anomaly-score >= 35 ? Theme.warn-bg : Theme.bg-card);
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: root.top-anomaly-score >= 60 ? Theme.danger-solid : (root.top-anomaly-score >= 35 ? Theme.warning-deep : Theme.border);
+                VerticalLayout {
+                    padding: 8px;
+                    alignment: center;
+                    Text { text: I18n.t4("Điểm bất thường cao nhất", "Peak Anomaly Score", "最高异常分", "Макс. аномалия"); font-size: 10px; color: Theme.text-muted; }
+                    Text { text: root.top-anomaly-score + "/100"; font-size: 14px; font-weight: 800; color: root.top-anomaly-score >= 60 ? Theme.danger-text : (root.top-anomaly-score >= 35 ? Theme.warning : Theme.mint); }
+                }
+            }
+        }
+
+        Text {
+            text: I18n.t4("Tải từng luồng logic", "Logical Core Heatmap", "逻辑核心热图", "Нагрузка логических ядер");
+            font-size: 12px;
+            font-weight: 700;
+            color: Theme.text-secondary;
+        }
+        ScrollView {
+            height: 76px;
+            HorizontalLayout {
+                spacing: 6px;
+                for core in root.cores : Rectangle {
+                    width: 68px;
+                    height: 58px;
+                    border-radius: 6px;
+                    background: core.usage-pct >= 75 ? Theme.danger-bg : (core.usage-pct >= 40 ? Theme.indigo-bg : Theme.bg-card);
+                    border-width: 1px;
+                    border-color: core.usage-pct >= 75 ? Theme.danger-solid : (core.usage-pct >= 40 ? Theme.accent : Theme.border);
+                    VerticalLayout {
+                        padding: 4px;
+                        alignment: center;
+                        Text { text: "L" + core.index; font-size: 9px; color: Theme.text-muted; horizontal-alignment: center; }
+                        Text { text: Math.round(core.usage-pct) + "%"; font-size: 12px; font-weight: 800; color: Theme.text-primary; horizontal-alignment: center; }
+                        Text { text: core.current-mhz + "MHz"; font-size: 8px; color: Theme.text-secondary; horizontal-alignment: center; }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: I18n.t4("Tiến trình CPU & Xác thực chữ ký", "CPU Processes & Signer Trust", "CPU 进程与签名信任", "Процессы CPU и подписи");
+            font-size: 12px;
+            font-weight: 700;
+            color: Theme.text-secondary;
+        }
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 18px;
+            spacing: 8px;
+            height: 20px;
+            Text { text: I18n.t4("TIẾN TRÌNH", "PROCESS", "进程", "ПРОЦЕСС"); font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-stretch: 1; vertical-alignment: center; }
+            Text { text: "CPU"; width: 52px; font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-alignment: right; vertical-alignment: center; }
+            Text { text: I18n.t4("LUỒNG", "THREADS", "线程", "ПОТОКИ"); width: 46px; font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-alignment: right; vertical-alignment: center; }
+            Text { text: I18n.t4("ĐIỂM", "SCORE", "评分", "БАЛЛ"); width: 38px; font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: I18n.t4("THAO TÁC", "ACTIONS", "操作", "ДЕЙСТВИЯ"); width: 224px; font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 4px;
+                padding-right: 8px;
+                padding-bottom: 8px;
+                for proc in root.processes : Rectangle {
+                    height: 52px;
+                    background: proc.anomaly-score >= 60 ? Theme.danger-bg : (proc.anomaly-score >= 35 ? Theme.warn-bg : Theme.bg-card);
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: proc.anomaly-score >= 60 ? Theme.danger-solid : (proc.anomaly-score >= 35 ? Theme.warning-deep : Theme.border);
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: proc.name + " (PID " + proc.pid + ")"; font-size: 11px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                            Text { text: proc.access-label + " · " + proc.signer-label + (proc.is-isolated ? (" · " + I18n.t4("ĐÃ CÔ LẬP MẠNG", "NET ISOLATED", "网络已隔离", "СЕТЬ ИЗОЛИРОВАНА")) : "") + (proc.reasons != "" ? " · " + proc.reasons : ""); font-size: 9px; color: proc.is-isolated ? Theme.warning : Theme.text-muted; overflow: elide; }
+                        }
+                        Text { text: (Math.round(proc.cpu-pct * 10.0) / 10.0) + "%"; width: 52px; font-size: 11px; font-weight: 800; color: Theme.accent; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { text: proc.threads + "T"; width: 46px; font-size: 10px; color: Theme.text-secondary; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { text: proc.anomaly-score + ""; width: 38px; font-size: 11px; font-weight: 800; color: proc.anomaly-score >= 60 ? Theme.danger-text : (proc.anomaly-score >= 35 ? Theme.warning : Theme.mint); horizontal-alignment: center; vertical-alignment: center; }
+                        Rectangle {
+                            width: 224px;
+                            horizontal-stretch: 0;
+                            if proc.can-mitigate : HorizontalLayout {
+                                spacing: 4px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Button {
+                                        text: I18n.t4("Tạm dừng", "Suspend", "暂停", "Пауза");
+                                        clicked => { root.request-process-action(proc.pid, "suspend", proc.name, proc.exe-path); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Button {
+                                        text: proc.is-isolated
+                                            ? I18n.t4("Bỏ cô lập", "Unisolate", "解隔", "Снять")
+                                            : I18n.t4("Cô lập", "Isolate", "隔离", "Изолир.");
+                                        clicked => { root.request-process-action(proc.pid, proc.is-isolated ? "unisolate" : "isolate", proc.name, proc.exe-path); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    Button {
+                                        text: I18n.t4("Dừng", "Kill", "结束", "Стоп");
+                                        clicked => { root.request-process-action(proc.pid, "terminate", proc.name, proc.exe-path); }
+                                    }
+                                }
+                            }
+                            if !proc.can-mitigate : Text {
+                                text: I18n.t4("Hệ thống / Bảo vệ", "Protected", "受保护", "Защищён");
+                                font-size: 9px;
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

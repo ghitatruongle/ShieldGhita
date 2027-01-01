@@ -1,9 +1,21 @@
 use crate::app::AppState;
 use crate::modules::logger::AppLogBuffer;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tracing::{error, info};
+
+fn wait_for_dns_port_handoff(max_wait: Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if std::net::UdpSocket::bind("0.0.0.0:53").is_ok() {
+            return true;
+        }
+        if start.elapsed() >= max_wait {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
 
 #[cfg(windows)]
 pub fn dispatch_and_run() -> Result<(), Box<dyn std::error::Error>> {
@@ -16,9 +28,9 @@ pub fn dispatch_and_run() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(windows))]
 pub fn dispatch_and_run() -> Result<(), Box<dyn std::error::Error>> {
-    let stop_flag = Arc::new(AtomicBool::new(false));
+    let signal = Arc::new((Mutex::new(false), Condvar::new()));
     let log_buffer = Arc::new(AppLogBuffer::new(500));
-    run_worker(&stop_flag, log_buffer);
+    run_worker(&signal, log_buffer);
     Ok(())
 }
 
@@ -38,12 +50,15 @@ fn run_as_service() -> windows_service::Result<()> {
     };
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let handler_flag = stop_flag.clone();
+    let stop_signal = Arc::new((Mutex::new(false), Condvar::new()));
+    let handler_sig = stop_signal.clone();
     let event_handler = move |control: ServiceControl| -> ServiceControlHandlerResult {
         match control {
             ServiceControl::Stop | ServiceControl::Shutdown => {
-                handler_flag.store(true, Ordering::SeqCst);
+                if let Ok(mut stopped) = handler_sig.0.lock() {
+                    *stopped = true;
+                    handler_sig.1.notify_all();
+                }
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -65,10 +80,8 @@ fn run_as_service() -> windows_service::Result<()> {
     };
     report(ServiceState::StartPending, Some(Duration::from_secs(30)));
 
-    if !dns_port_available() {
-        error!(
-            "Shield Ghita Core: UDP port 53 is already owned by another process — refusing to start the protection stack so the running instance's protection state is not clobbered. Stop the other instance first."
-        );
+    if !wait_for_dns_port_handoff(Duration::from_secs(5)) {
+        error!("Shield Ghita Core: UDP port 53 remained occupied after handoff wait.");
         report(ServiceState::Stopped, None);
         return Ok(());
     }
@@ -106,11 +119,19 @@ fn run_as_service() -> windows_service::Result<()> {
         .runtime
         .spawn(async move { crate::modules::service::pipe::serve(ipc_state).await });
 
-    while !stop_flag.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(500));
+    let (lock, cvar) = &*stop_signal;
+    if let Ok(mut stopped) = lock.lock() {
+        while !*stopped {
+            stopped = match cvar.wait(stopped) {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+        }
     }
     info!("Service stop requested — restoring DNS and disabling WFP before exit");
     report(ServiceState::StopPending, Some(Duration::from_secs(15)));
+    #[cfg(feature = "admin")]
+    crate::modules::panel::request_shutdown();
     crate::app::ui_bridge::handlers::apply_protection(&state, false);
     let _ = crate::modules::system::dns_manager::restore_system_dns();
     info!("Shield Ghita Core service stopped cleanly");
@@ -118,16 +139,10 @@ fn run_as_service() -> windows_service::Result<()> {
     Ok(())
 }
 
-fn dns_port_available() -> bool {
-    std::net::UdpSocket::bind("0.0.0.0:53").is_ok()
-}
-
 #[cfg(not(windows))]
-fn run_worker(stop: &AtomicBool, log_buffer: Arc<AppLogBuffer>) {
-    if !dns_port_available() {
-        error!(
-            "Shield Ghita Core: UDP port 53 is already owned by another process — refusing to start the protection stack so the running instance's protection state is not clobbered. Stop the other instance first."
-        );
+fn run_worker(stop_signal: &Arc<(Mutex<bool>, Condvar)>, log_buffer: Arc<AppLogBuffer>) {
+    if !wait_for_dns_port_handoff(Duration::from_secs(3)) {
+        error!("Shield Ghita Core: UDP port 53 occupied.");
         return;
     }
     let state = match AppState::new(log_buffer) {
@@ -142,11 +157,15 @@ fn run_worker(stop: &AtomicBool, log_buffer: Arc<AppLogBuffer>) {
     state
         .runtime
         .spawn(async move { crate::modules::service::pipe::serve(ipc_state).await });
-    while !stop.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(500));
+    let (lock, cvar) = &**stop_signal;
+    if let Ok(mut stopped) = lock.lock() {
+        while !*stopped {
+            stopped = match cvar.wait(stopped) {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+        }
     }
-    info!("Worker stop requested — restoring DNS and disabling WFP before exit");
     crate::app::ui_bridge::handlers::apply_protection(&state, false);
     let _ = crate::modules::system::dns_manager::restore_system_dns();
-    info!("Shield Ghita Core worker stopped cleanly");
 }

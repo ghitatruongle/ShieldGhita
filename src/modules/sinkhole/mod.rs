@@ -6,11 +6,92 @@ use tracing::{info, warn};
 
 pub struct SilentSinkhole {
     pub absorbed_count: Arc<AtomicU64>,
-    /// Shared with DnsBlocker: false means DNS must answer 0.0.0.0 for blocks
-    /// because no local HTTP sinkhole is listening.
     silent_sinkhole_enabled: Option<Arc<AtomicBool>>,
     running: Arc<AtomicBool>,
     permits: Arc<tokio::sync::Semaphore>,
+}
+
+fn parse_request_path(raw: &str) -> &str {
+    let first_line = raw.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let _method = parts.next();
+    let target = parts.next().unwrap_or("/");
+    target.split('?').next().unwrap_or(target)
+}
+
+fn build_sinkhole_response(raw: &str, gif_data: &[u8]) -> Vec<u8> {
+    let path = parse_request_path(raw).to_ascii_lowercase();
+    if path.ends_with(".gif")
+        || path.ends_with(".png")
+        || path.ends_with(".jpg")
+        || path.ends_with(".jpeg")
+        || path.ends_with(".webp")
+    {
+        let mut resp = format!(
+            "HTTP/1.1 200 OK\r\n\
+            Content-Type: image/gif\r\n\
+            Access-Control-Allow-Origin: *\r\n\
+            Content-Length: {}\r\n\
+            Connection: close\r\n\r\n",
+            gif_data.len()
+        )
+        .into_bytes();
+        resp.extend_from_slice(gif_data);
+        resp
+    } else if path.ends_with(".json") {
+        let body = "{}";
+        format!(
+            "HTTP/1.1 200 OK\r\n\
+            Content-Type: application/json\r\n\
+            Access-Control-Allow-Origin: *\r\n\
+            Content-Length: {}\r\n\
+            Connection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .into_bytes()
+    } else {
+        let body = "";
+        format!(
+            "HTTP/1.1 200 OK\r\n\
+            Content-Type: application/javascript\r\n\
+            Access-Control-Allow-Origin: *\r\n\
+            Content-Length: {}\r\n\
+            Connection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .into_bytes()
+    }
+}
+
+async fn run_https_fast_fail(running: Arc<AtomicBool>, counter: Arc<AtomicU64>) {
+    let listener = match TcpListener::bind("127.0.0.1:443").await {
+        Ok(l) => {
+            info!("Silent Ad Sinkhole HTTPS fast-fail listening on 127.0.0.1:443");
+            l
+        }
+        Err(e) => {
+            warn!("Sinkhole HTTPS fast-fail port 443 unavailable: {}", e);
+            return;
+        }
+    };
+    let tls_fatal_unrecognized_name: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x70];
+    while running.load(Ordering::Relaxed) {
+        let Ok((mut sock, _)) = listener.accept().await else {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            continue;
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(200), sock.read(&mut buf))
+                    .await;
+            let _ = sock.write_all(&tls_fatal_unrecognized_name).await;
+            let _ = sock.shutdown().await;
+        });
+    }
 }
 
 impl SilentSinkhole {
@@ -23,13 +104,11 @@ impl SilentSinkhole {
         }
     }
 
-    /// Attach the DNS blocker's silent-sinkhole flag so bind failure can flip it.
     pub fn with_dns_flag(mut self, flag: Arc<AtomicBool>) -> Self {
         self.silent_sinkhole_enabled = Some(flag);
         self
     }
 
-    /// Signal the accept loop to stop after the next connection/timeout.
     #[allow(dead_code)]
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
@@ -74,9 +153,13 @@ impl SilentSinkhole {
             }
         };
 
-        // Silent (127.0.0.1) sinkhole is only valid when port 80 was bound;
-        // fallback ports cannot serve the blocked ad requests transparently.
         self.set_silent_mode(bound_port == 80);
+
+        if bound_port == 80 {
+            let run_443 = self.running.clone();
+            let cnt_443 = self.absorbed_count.clone();
+            tokio::spawn(run_https_fast_fail(run_443, cnt_443));
+        }
 
         let transparent_gif: &[u8] = &[
             0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00,
@@ -92,7 +175,6 @@ impl SilentSinkhole {
             let (mut socket, _) = match listener.accept().await {
                 Ok(conn) => conn,
                 Err(_) => {
-                    // Backoff so a failing accept loop cannot hot-spin.
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     continue;
                 }
@@ -101,8 +183,6 @@ impl SilentSinkhole {
             let counter = self.absorbed_count.clone();
             let gif_data = transparent_gif.to_vec();
 
-            // Bound concurrent connections; skip when saturated instead of
-            // spawning unbounded tasks.
             let permit = match self.permits.clone().try_acquire_owned() {
                 Ok(p) => p,
                 Err(_) => continue,
@@ -123,48 +203,7 @@ impl SilentSinkhole {
 
                 let request = String::from_utf8_lossy(&buf[..n]);
                 counter.fetch_add(1, Ordering::Relaxed);
-
-                let response = if request.contains(".gif")
-                    || request.contains(".png")
-                    || request.contains(".jpg")
-                    || request.contains(".webp")
-                {
-                    let mut resp = format!(
-                        "HTTP/1.1 200 OK\r\n\
-                        Content-Type: image/gif\r\n\
-                        Access-Control-Allow-Origin: *\r\n\
-                        Content-Length: {}\r\n\
-                        Connection: close\r\n\r\n",
-                        gif_data.len()
-                    )
-                    .into_bytes();
-                    resp.extend_from_slice(&gif_data);
-                    resp
-                } else if request.contains(".json") {
-                    let body = "{}";
-                    format!(
-                        "HTTP/1.1 200 OK\r\n\
-                        Content-Type: application/json\r\n\
-                        Access-Control-Allow-Origin: *\r\n\
-                        Content-Length: {}\r\n\
-                        Connection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    )
-                    .into_bytes()
-                } else {
-                    let body = "";
-                    format!(
-                        "HTTP/1.1 200 OK\r\n\
-                        Content-Type: application/javascript\r\n\
-                        Access-Control-Allow-Origin: *\r\n\
-                        Content-Length: {}\r\n\
-                        Connection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    )
-                    .into_bytes()
-                };
+                let response = build_sinkhole_response(&request, &gif_data);
 
                 let _ = tokio::time::timeout(
                     std::time::Duration::from_secs(3),
@@ -173,5 +212,27 @@ impl SilentSinkhole {
                 .await;
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_request_path_ignores_headers() {
+        let req = "GET /api/beacon?ref=x.gif HTTP/1.1\r\nHost: ads.example\r\nUser-Agent: foo.json\r\n\r\n";
+        assert_eq!(parse_request_path(req), "/api/beacon");
+        let resp = build_sinkhole_response(req, b"GIF");
+        let text = String::from_utf8_lossy(&resp);
+        assert!(text.contains("application/javascript"));
+    }
+
+    #[test]
+    fn test_sinkhole_response_by_extension() {
+        let gif = build_sinkhole_response("GET /px.gif?a=1 HTTP/1.1\r\n", b"GIF89a");
+        assert!(String::from_utf8_lossy(&gif).contains("image/gif"));
+        let json = build_sinkhole_response("GET /cfg.json HTTP/1.1\r\n", b"GIF89a");
+        assert!(String::from_utf8_lossy(&json).contains("application/json"));
     }
 }

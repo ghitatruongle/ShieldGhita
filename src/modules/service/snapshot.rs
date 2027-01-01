@@ -1,8 +1,10 @@
 use super::protocol::{
     CoreSnapshot, SnapshotAdblockStats, SnapshotAv, SnapshotClientRule, SnapshotConn,
-    SnapshotConnGroup, SnapshotConsoleLog, SnapshotCount, SnapshotDevice, SnapshotGroupedLog,
-    SnapshotIncident, SnapshotLogEntry, SnapshotQuarantineEntry, CAP_CONNS, CAP_CONSOLE,
-    CAP_DEVICES, CAP_GROUPED, CAP_INCIDENTS, CAP_LOGS, CAP_QUARANTINE, CAP_RULES, CAP_TOP,
+    SnapshotConnGroup, SnapshotConsoleLog, SnapshotCount, SnapshotCpuMap, SnapshotDevice,
+    SnapshotGpuAdapter, SnapshotGpuMap, SnapshotGroupedLog, SnapshotHwProcess, SnapshotIncident,
+    SnapshotLogEntry, SnapshotQuarantineEntry, SnapshotRamMap, CAP_CONNS, CAP_CONSOLE, CAP_DEVICES,
+    CAP_GROUPED, CAP_HW_PROCESSES, CAP_INCIDENTS, CAP_LOGS, CAP_QUARANTINE, CAP_RULES, CAP_TOP,
+    IPC_PROTOCOL_VERSION,
 };
 #[cfg(feature = "admin")]
 use super::protocol::{
@@ -21,6 +23,7 @@ fn take<T>(mut items: Vec<T>, cap: usize) -> Vec<T> {
 pub fn build(state: &AppState, tab: i32, known_hash: u64) -> CoreSnapshot {
     let incidents_count = state.security_engine.incidents_count();
     let mut snap = CoreSnapshot {
+        protocol_version: IPC_PROTOCOL_VERSION,
         total_queries: state.blocker.total_queries.load(Ordering::Relaxed),
         blocked_count: state.blocker.blocked_count.load(Ordering::Relaxed),
         absorbed_count: state.sinkhole.absorbed_count.load(Ordering::Relaxed),
@@ -213,6 +216,86 @@ pub fn build(state: &AppState, tab: i32, known_hash: u64) -> CoreSnapshot {
                 ),
             });
         }
+        7 => {
+            let b = crate::modules::rammap::snapshot();
+            snap.ram_map = Some(SnapshotRamMap {
+                total_mb: b.total_mb,
+                available_mb: b.available_mb,
+                active_mb: b.active_mb,
+                standby_mb: b.standby_mb,
+                modified_mb: b.modified_mb,
+                free_mb: b.free_mb,
+                zero_mb: b.zero_mb,
+                page_cache_mb: b.page_cache_mb,
+                kernel_mb: b.kernel_mb,
+                commit_mb: b.commit_mb,
+                commit_limit_mb: b.commit_limit_mb,
+                lists_available: b.lists_available,
+            });
+        }
+        16 | 17 => {
+            let (cpu, gpu) = crate::modules::telemetry::global_hub().refresh_hw_maps();
+            snap.cpu_map = Some(SnapshotCpuMap {
+                logical_cores: cpu.logical_cores,
+                physical_cores: cpu.physical_cores,
+                total_cpu_pct: cpu.total_cpu_pct,
+                avg_mhz: cpu.avg_mhz,
+                protected_count: cpu.protected_or_system_count,
+                top_anomaly_score: cpu.top_anomaly_score,
+                processes: take(
+                    cpu.processes
+                        .into_iter()
+                        .map(|p| SnapshotHwProcess {
+                            pid: p.pid,
+                            name: p.name,
+                            cpu_pct: p.cpu_pct,
+                            gpu_3d_pct: 0.0,
+                            gpu_compute_pct: 0.0,
+                            vram_mb: 0.0,
+                            access: format!("{:?}", p.access),
+                            signer: format!("{:?}", p.signer),
+                            anomaly_score: p.anomaly_score,
+                            reasons: p.anomaly_reasons.join(", "),
+                        })
+                        .collect(),
+                    CAP_HW_PROCESSES,
+                ),
+            });
+            snap.gpu_map = Some(SnapshotGpuMap {
+                nvml_available: gpu.nvml_available,
+                top_anomaly_score: gpu.top_anomaly_score,
+                adapters: gpu
+                    .adapters
+                    .into_iter()
+                    .map(|a| SnapshotGpuAdapter {
+                        description: a.description,
+                        luid_hex: a.luid_hex,
+                        vram_used_mb: a.local_vram_used_mb,
+                        vram_total_mb: a.dedicated_vram_total_mb,
+                        d3d_util_pct: a.d3d_util_pct,
+                        compute_util_pct: a.compute_util_pct,
+                    })
+                    .collect(),
+                processes: take(
+                    gpu.processes
+                        .into_iter()
+                        .map(|p| SnapshotHwProcess {
+                            pid: p.pid,
+                            name: p.name,
+                            cpu_pct: 0.0,
+                            gpu_3d_pct: p.eng_3d_pct,
+                            gpu_compute_pct: p.eng_compute_pct,
+                            vram_mb: p.local_vram_mb,
+                            access: format!("{:?}", p.access),
+                            signer: format!("{:?}", p.signer),
+                            anomaly_score: p.anomaly_score,
+                            reasons: p.anomaly_reasons.join(", "),
+                        })
+                        .collect(),
+                    CAP_HW_PROCESSES,
+                ),
+            });
+        }
         _ => {}
     }
 
@@ -240,6 +323,9 @@ pub fn build(state: &AppState, tab: i32, known_hash: u64) -> CoreSnapshot {
     hash_list!(snap.behaviors);
     hash_list!(snap.attacks);
     hash_list!(snap.cameras);
+    hash_list!(snap.ram_map);
+    hash_list!(snap.cpu_map);
+    hash_list!(snap.gpu_map);
     snap.lists_hash = hasher.finish();
     if known_hash != 0 && known_hash == snap.lists_hash {
         snap.devices = None;
@@ -255,6 +341,9 @@ pub fn build(state: &AppState, tab: i32, known_hash: u64) -> CoreSnapshot {
         snap.behaviors = None;
         snap.attacks = None;
         snap.cameras = None;
+        snap.ram_map = None;
+        snap.cpu_map = None;
+        snap.gpu_map = None;
     }
     snap
 }

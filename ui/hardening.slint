@@ -16,27 +16,30 @@ component HardenRow inherits Rectangle {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 12px;
-        alignment: center;
 
-        Rectangle {
-            width: 78px;
-            height: 24px;
-            border-radius: 6px;
-            background: item.severity == "CRITICAL" ? Theme.danger-dim :
-                        item.severity == "HIGH" ? Theme.orange-dim :
-                        item.severity == "MEDIUM" ? Theme.warn-dim : Theme.blue-dim;
-            border-width: 1px;
-            border-color: item.severity == "CRITICAL" ? Theme.danger :
-                          item.severity == "HIGH" ? Theme.orange :
-                          item.severity == "MEDIUM" ? Theme.warning-deep : Theme.blue-mid;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                width: 96px;
+                height: 24px;
+                border-radius: 6px;
+                background: item.severity == "CRITICAL" ? Theme.danger-dim :
+                            item.severity == "HIGH" ? Theme.orange-dim :
+                            item.severity == "MEDIUM" ? Theme.warn-dim : Theme.blue-dim;
+                border-width: 1px;
+                border-color: item.severity == "CRITICAL" ? Theme.danger :
+                              item.severity == "HIGH" ? Theme.orange :
+                              item.severity == "MEDIUM" ? Theme.warning-deep : Theme.blue-mid;
 
-            Text {
-                text: item.severity;
-                font-size: 9px;
-                font-weight: 800;
-                color: Theme.text-primary;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                Text {
+                    text: I18n.sev(item.severity);
+                    font-size: 9px;
+                    font-weight: 800;
+                    color: Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
 
@@ -89,27 +92,21 @@ export component HardeningTab inherits Rectangle {
             padding: 14px;
             spacing: 12px;
 
-            HorizontalLayout {
-                spacing: 12px;
-                alignment: center;
+            VerticalLayout {
+                spacing: 2px;
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
+                Text {
+                    text: I18n.t4("🧱 CHỐNG HACK CHUYÊN SÂU", "🧱 DEEP HARDENING", "🧱 深度加固", "🧱 ГЛУБОКОЕ УКРЕПЛЕНИЕ");
+                    font-size: 15px;
+                    font-weight: 800;
+                    color: Theme.warning;
+                }
 
-                    Text {
-                        text: I18n.t4("🧱 CHỐNG HACK CHUYÊN SÂU", "🧱 DEEP HARDENING", "🧱 深度加固", "🧱 ГЛУБОКОЕ УКРЕПЛЕНИЕ");
-                        font-size: 15px;
-                        font-weight: 800;
-                        color: Theme.warning;
-                    }
-
-                    Text {
-                        text: I18n.t4("Rà điểm thường trú (Run keys, lịch tác vụ, dịch vụ) • Giám sát Event Log (brute-force 4625, dịch vụ mới 7045) • Lịch sử USB • Nguyên vẹn tệp thực thi", "Persistence sweep (Run keys, tasks, services) • Event Log watch (brute-force 4625, new services 7045) • USB history • Executable integrity", "持久化扫描（启动键、计划任务、服务）• 事件日志监控（4625 暴力破解、7045 新服务）• USB 历史 • 可执行文件完整性", "Поиск закрепления (Run-ключи, задачи, службы) • Журнал событий (4625/7045) • История USB • Целостность исполняемого файла");
-                        font-size: 11px;
-                        color: Theme.text-secondary;
-                    }
+                Text {
+                    text: I18n.t4("Rà điểm thường trú (Run keys, lịch tác vụ, dịch vụ) • Giám sát Event Log (brute-force 4625, dịch vụ mới 7045) • Lịch sử USB • Nguyên vẹn tệp thực thi", "Persistence sweep (Run keys, tasks, services) • Event Log watch (brute-force 4625, new services 7045) • USB history • Executable integrity", "持久化扫描（启动键、计划任务、服务）• 事件日志监控（4625 暴力破解、7045 新服务）• USB 历史 • 可执行文件完整性", "Поиск закрепления (Run-ключи, задачи, службы) • Журнал событий (4625/7045) • История USB • Целостность исполняемого файла");
+                    font-size: 11px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
                 }
             }
 

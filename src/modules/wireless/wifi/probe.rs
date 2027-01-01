@@ -174,42 +174,40 @@ pub fn run(plan: &ProbePlan, interval: Duration, max: usize, abort: &AtomicBool)
     AttemptResult::Exhausted
 }
 
-#[cfg(windows)]
-fn netsh(args: &[&str]) -> bool {
-    crate::modules::system::dns_manager::silent_command("netsh")
-        .args(args)
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+struct TempProfileGuard {
+    name: String,
 }
 
-#[cfg(not(windows))]
-fn netsh(_args: &[&str]) -> bool {
-    false
+impl Drop for TempProfileGuard {
+    fn drop(&mut self) {
+        if self.name.starts_with(PROFILE_PREFIX) {
+            #[cfg(windows)]
+            super::audit::wlan_delete_profile(&self.name);
+        }
+    }
+}
+
+pub fn cleanup_stale_sgwifi_profiles() {
+    #[cfg(windows)]
+    super::audit::wlan_cleanup_prefix(PROFILE_PREFIX);
 }
 
 #[cfg(windows)]
 fn attempt_once(plan: &ProbePlan, password: &str, abort: &AtomicBool) -> Option<bool> {
-    let dir = crate::modules::paths::data_dir().join("probe");
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join(format!("{}.xml", plan.profile_name));
-    if std::fs::write(&file, profile_xml(&plan.profile_name, &plan.ssid, password)).is_err() {
+    cleanup_stale_sgwifi_profiles();
+    let xml = profile_xml(&plan.profile_name, &plan.ssid, password);
+    let _guard = TempProfileGuard {
+        name: plan.profile_name.clone(),
+    };
+    if super::audit::wlan_add_profile_xml(&xml).is_err() {
         return Some(false);
     }
-    let path_arg = format!("filename={}", file.display());
-    let added = netsh(&["wlan", "add", "profile", &path_arg, "user=all"]);
-    let _ = std::fs::remove_file(&file);
-    if !added {
+    if super::audit::wlan_connect_profile(&plan.profile_name).is_err() {
         return Some(false);
     }
-    let name_arg = format!("name={}", plan.profile_name);
-    let ssid_arg = format!("ssid={}", plan.ssid);
-    if !netsh(&["wlan", "connect", &name_arg, &ssid_arg]) {
-        return Some(false);
-    }
-    let outcome = wait_connected(&plan.ssid, Duration::from_secs(6), abort);
+    let outcome = super::audit::wlan_wait_connected(&plan.ssid, Duration::from_secs(6), abort);
     if outcome == Some(true) {
-        let _ = netsh(&["wlan", "disconnect"]);
+        super::audit::wlan_disconnect();
     }
     outcome
 }
@@ -219,43 +217,22 @@ fn attempt_once(_plan: &ProbePlan, _password: &str, _abort: &AtomicBool) -> Opti
     Some(false)
 }
 
-#[cfg(windows)]
-fn wait_connected(ssid: &str, limit: Duration, abort: &AtomicBool) -> Option<bool> {
-    let step = Duration::from_millis(300);
-    let mut waited = Duration::ZERO;
-    while waited < limit {
-        if abort.load(Ordering::SeqCst) || !crate::modules::pentest::authz().is_enabled() {
-            return None;
-        }
-        if super::audit::current_connected_ssid().as_deref() == Some(ssid) {
-            return Some(true);
-        }
-        std::thread::sleep(step);
-        waited += step;
-    }
-    Some(false)
-}
-
-#[cfg(not(windows))]
-fn wait_connected(_ssid: &str, _limit: Duration, _abort: &AtomicBool) -> Option<bool> {
-    Some(false)
-}
-
 fn cleanup(plan: &ProbePlan) {
     if !plan.profile_name.starts_with(PROFILE_PREFIX) {
         return;
     }
-    let name_arg = format!("name={}", plan.profile_name);
-    let _ = netsh(&["wlan", "delete", "profile", &name_arg]);
+    #[cfg(windows)]
+    super::audit::wlan_delete_profile(&plan.profile_name);
 }
 
 fn restore(previous: Option<&str>) {
     let Some(ssid) = previous else {
         return;
     };
-    let name_arg = format!("name={ssid}");
-    let ssid_arg = format!("ssid={ssid}");
-    let _ = netsh(&["wlan", "connect", &name_arg, &ssid_arg]);
+    #[cfg(windows)]
+    let _ = super::audit::wlan_connect_profile(ssid);
+    #[cfg(not(windows))]
+    let _ = ssid;
 }
 
 #[cfg(test)]

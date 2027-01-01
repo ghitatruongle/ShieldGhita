@@ -18,6 +18,19 @@ use tracing::info;
 
 static LOCAL_SERVICES_STARTED: AtomicBool = AtomicBool::new(false);
 
+pub fn shared_audit_http_client() -> reqwest::Client {
+    static AUDIT_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    AUDIT_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(5))
+                .pool_max_idle_per_host(8)
+                .build()
+                .unwrap_or_default()
+        })
+        .clone()
+}
+
 pub struct AppState {
     pub blocker: Arc<DnsBlocker>,
     pub wfp_blocker: Arc<WfpBlocker>,
@@ -27,6 +40,10 @@ pub struct AppState {
     pub log_buffer: Arc<AppLogBuffer>,
     pub config: Arc<RwLock<AppConfig>>,
     pub runtime: Arc<tokio::runtime::Runtime>,
+    #[allow(dead_code)]
+    pub http_client: reqwest::Client,
+    #[allow(dead_code)]
+    pub audit_http_client: reqwest::Client,
     pub self_defense: Arc<RwLock<SelfDefense>>,
     pub protection_atomic: Arc<AtomicBool>,
     pub rules_dirty: AtomicBool,
@@ -45,12 +62,21 @@ impl AppState {
     pub fn new(log_buffer: Arc<AppLogBuffer>) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
         let t0 = std::time::Instant::now();
         let cfg = AppConfig::load();
+        let workers = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).max(4))
+            .unwrap_or(4);
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(workers)
                 .enable_all()
                 .build()?,
         );
+        let http_client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .pool_max_idle_per_host(8)
+            .build()
+            .unwrap_or_default();
+        let audit_http_client = shared_audit_http_client();
         tracing::info!(
             "Startup sub [config+runtime]: {} ms",
             t0.elapsed().as_millis()
@@ -131,6 +157,16 @@ impl AppState {
         let realtime_guard =
             Arc::new(crate::modules::security::realtime_guard::RealtimeGuard::new());
         realtime_guard.attach_engine(security_engine.clone());
+        realtime_guard.attach_containment_hook({
+            let wfp = wfp_blocker.clone();
+            Arc::new(move |on: bool| {
+                if on {
+                    wfp.enable_ransomware_containment()
+                } else {
+                    wfp.disable_ransomware_containment()
+                }
+            })
+        });
         realtime_guard.set_auto_quarantine(cfg.av_auto_quarantine_critical);
 
         let state = Arc::new(Self {
@@ -142,6 +178,8 @@ impl AppState {
             log_buffer,
             config: Arc::new(RwLock::new(cfg)),
             runtime,
+            http_client,
+            audit_http_client,
             self_defense: Arc::new(RwLock::new(self_def)),
             protection_atomic,
             rules_dirty: AtomicBool::new(true),

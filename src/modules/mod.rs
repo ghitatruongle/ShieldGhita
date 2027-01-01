@@ -19,6 +19,7 @@ pub mod service;
 pub mod sinkhole;
 pub mod stats;
 pub mod system;
+pub mod telemetry;
 pub mod update_check;
 pub mod vault;
 pub mod wireless;

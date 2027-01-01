@@ -14,6 +14,7 @@ pub fn looks_like_rtl(text: &str) -> bool {
         || (lower.contains("vid_0bda") && lower.contains("pid_283"))
 }
 
+#[allow(dead_code)]
 pub fn parse_devices(json: &str) -> Vec<SdrDevice> {
     let value: serde_json::Value = match serde_json::from_str(json) {
         Ok(value) => value,
@@ -51,20 +52,111 @@ pub fn parse_devices(json: &str) -> Vec<SdrDevice> {
         .collect()
 }
 
-pub fn detect() -> Vec<SdrDevice> {
-    let output = crate::modules::system::dns_manager::silent_command("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "Get-PnpDevice -PresentOnly | Select-Object FriendlyName, InstanceId, Status | ConvertTo-Json",
-        ])
-        .output();
-    match output {
-        Ok(result) if result.status.success() => {
-            parse_devices(String::from_utf8_lossy(&result.stdout).as_ref())
-        }
-        _ => Vec::new(),
+#[cfg(windows)]
+fn device_reg_string(
+    hdevinfo: windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
+    info: &windows::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
+    prop: windows::Win32::Devices::DeviceAndDriverInstallation::SETUP_DI_REGISTRY_PROPERTY,
+) -> Option<String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::SetupDiGetDeviceRegistryPropertyW;
+    let mut required = 0u32;
+    let _ = unsafe {
+        SetupDiGetDeviceRegistryPropertyW(hdevinfo, info, prop, None, None, Some(&mut required))
+    };
+    if required == 0 {
+        return None;
     }
+    let mut buf = vec![0u8; required as usize];
+    if unsafe {
+        SetupDiGetDeviceRegistryPropertyW(
+            hdevinfo,
+            info,
+            prop,
+            None,
+            Some(&mut buf),
+            Some(&mut required),
+        )
+    }
+    .is_err()
+    {
+        return None;
+    }
+    let u16s: Vec<u16> = buf
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&w| w != 0)
+        .collect();
+    let s = String::from_utf16_lossy(&u16s).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+#[cfg(windows)]
+pub fn detect() -> Vec<SdrDevice> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDeviceInstanceIdW, DIGCF_ALLCLASSES, DIGCF_PRESENT, SPDRP_DEVICEDESC,
+        SPDRP_FRIENDLYNAME, SP_DEVINFO_DATA,
+    };
+    let enumerator: Vec<u16> = "USB".encode_utf16().chain(std::iter::once(0)).collect();
+    let Ok(hdevinfo) = (unsafe {
+        SetupDiGetClassDevsW(
+            None,
+            PCWSTR(enumerator.as_ptr()),
+            None,
+            DIGCF_ALLCLASSES | DIGCF_PRESENT,
+        )
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut idx = 0u32;
+    loop {
+        let mut info = SP_DEVINFO_DATA {
+            cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        if unsafe { SetupDiEnumDeviceInfo(hdevinfo, idx, &mut info) }.is_err() {
+            break;
+        }
+        idx += 1;
+        let mut id_buf = [0u16; 512];
+        let mut id_len = 0u32;
+        let instance_id = if unsafe {
+            SetupDiGetDeviceInstanceIdW(hdevinfo, &info, Some(&mut id_buf), Some(&mut id_len))
+        }
+        .is_ok()
+        {
+            let end = id_buf.iter().position(|&c| c == 0).unwrap_or(id_buf.len());
+            String::from_utf16_lossy(&id_buf[..end])
+        } else {
+            String::new()
+        };
+        let name = device_reg_string(hdevinfo, &info, SPDRP_FRIENDLYNAME)
+            .or_else(|| device_reg_string(hdevinfo, &info, SPDRP_DEVICEDESC))
+            .unwrap_or_default();
+        let joined = format!("{name} {instance_id}");
+        if looks_like_rtl(&joined) {
+            out.push(SdrDevice {
+                name,
+                instance_id,
+                status: "OK".to_string(),
+            });
+        }
+    }
+    let _ = unsafe { SetupDiDestroyDeviceInfoList(hdevinfo) };
+    out
+}
+
+#[cfg(not(windows))]
+pub fn detect() -> Vec<SdrDevice> {
+    Vec::new()
 }
 
 #[cfg(test)]

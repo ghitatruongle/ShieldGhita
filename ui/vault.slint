@@ -22,27 +22,21 @@ export component VaultTab inherits Rectangle {
             padding: 14px;
             spacing: 12px;
 
-            HorizontalLayout {
-                spacing: 12px;
-                alignment: center;
+            VerticalLayout {
+                spacing: 2px;
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
+                Text {
+                    text: I18n.t4("🔐 VAULT MÃ HÓA DỮ LIỆU", "🔐 DATA ENCRYPTION VAULT", "🔐 数据加密保险库", "🔐 ХРАНИЛИЩЕ ШИФРОВАНИЯ");
+                    font-size: 15px;
+                    font-weight: 800;
+                    color: Theme.violet-light;
+                }
 
-                    Text {
-                        text: I18n.t4("🔐 VAULT MÃ HÓA DỮ LIỆU", "🔐 DATA ENCRYPTION VAULT", "🔐 数据加密保险库", "🔐 ХРАНИЛИЩЕ ШИФРОВАНИЯ");
-                        font-size: 15px;
-                        font-weight: 800;
-                        color: Theme.violet-light;
-                    }
-
-                    Text {
-                        text: I18n.t4("AES-256-GCM + Argon2id • Mã hóa xong XÓA GỐC an toàn (ghi đè 3 vòng) • Giải mã không sai một bit • File .sgvault chỉ mở được bằng mật khẩu", "AES-256-GCM + Argon2id • Original securely erased after encryption (3-pass overwrite) • Bit-exact decryption • .sgvault only opens with the password", "AES-256-GCM + Argon2id • 加密后安全删除原文件（3 次覆写）• 解密完全一致 • .sgvault 仅凭密码打开", "AES-256-GCM + Argon2id • Оригинал надёжно стирается после шифрования • Расшифровка без потерь • .sgvault открывается только с паролем");
-                        font-size: 11px;
-                        color: Theme.text-secondary;
-                    }
+                Text {
+                    text: I18n.t4("AES-256-GCM + Argon2id • Mã hóa xong XÓA GỐC an toàn (ghi đè 3 vòng) • Giải mã không sai một bit • File .sgvault chỉ mở được bằng mật khẩu", "AES-256-GCM + Argon2id • Original securely erased after encryption (3-pass overwrite) • Bit-exact decryption • .sgvault only opens with the password", "AES-256-GCM + Argon2id • 加密后安全删除原文件（3 次覆写）• 解密完全一致 • .sgvault 仅凭密码打开", "AES-256-GCM + Argon2id • Оригинал надёжно стирается после шифрования • Расшифровка без потерь • .sgvault открывается только с паролем");
+                    font-size: 11px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
                 }
             }
 
@@ -66,7 +60,6 @@ export component VaultTab inherits Rectangle {
 
                     HorizontalLayout {
                         spacing: 10px;
-                        alignment: center;
 
                         LineEdit {
                             horizontal-stretch: 1;
@@ -96,7 +89,6 @@ export component VaultTab inherits Rectangle {
 
                     HorizontalLayout {
                         spacing: 10px;
-                        alignment: center;
 
                         Text {
                             text: I18n.t4("MẬT KHẨU TẠO:", "GENERATED PASSWORD:", "生成的密码:", "СГЕНЕРИРОВАННЫЙ ПАРОЛЬ:");

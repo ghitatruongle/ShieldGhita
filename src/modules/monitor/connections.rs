@@ -511,129 +511,24 @@ impl ConnectionTracker {
 
         #[cfg(windows)]
         {
-            if let Ok(mut list) = self.get_native_connections(&proc_map) {
-                if list.len() > 150 {
-                    // Prioritize security-relevant rows before truncating so
-                    // ESTABLISHED / SYN_RCVD and unsafe ports are never dropped
-                    // in favour of idle LISTENING sockets.
-                    Self::prioritize_for_truncate(&mut list);
-                    list.truncate(150);
+            match self.get_native_connections(&proc_map) {
+                Ok(mut list) => {
+                    if list.len() > 150 {
+                        Self::prioritize_for_truncate(&mut list);
+                        list.truncate(150);
+                    }
+                    if let Ok(mut conns) = self.connections.write() {
+                        *conns = list;
+                    }
                 }
-                if let Ok(mut conns) = self.connections.write() {
-                    *conns = list;
+                Err(e) => {
+                    warn!("Native connection table query failed: {}", e);
                 }
-                return;
             }
         }
-
-        let output = match crate::modules::system::silent_command("netstat")
-            .args(["-ano"])
-            .output()
+        #[cfg(not(windows))]
         {
-            Ok(o) => o,
-            Err(e) => {
-                warn!("Failed to query netstat: {}", e);
-                return;
-            }
-        };
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut list = Vec::new();
-
-        for line in stdout.lines() {
-            let line = line.trim();
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.is_empty() {
-                continue;
-            }
-
-            let proto = parts[0].to_uppercase();
-            if proto == "TCP" && parts.len() >= 5 {
-                let local = parts[1].to_string();
-                let remote = parts[2].to_string();
-                let state = parts[3].to_string();
-                let pid_str = parts[4];
-                let pid: u32 = pid_str.parse().unwrap_or(0);
-
-                if remote == "*:*" || remote == "0.0.0.0:0" || remote == "[::]:0" {
-                    continue;
-                }
-
-                if state == "SYN_RCVD" {
-                    // Probe attribution must use the LOCAL listening port, not
-                    // the remote ephemeral source port (matches the native path).
-                    let (rip, _) = remote.rsplit_once(':').unwrap_or_default();
-                    let local_port = local
-                        .rsplit_once(':')
-                        .and_then(|(_, p)| p.parse::<u16>().ok())
-                        .unwrap_or(0);
-                    if !rip.is_empty() && local_port != 0 {
-                        self.security_engine
-                            .record_inbound_port_probe(rip, local_port);
-                    }
-                }
-
-                let proc_name = proc_map.get(&pid).cloned().unwrap_or_else(|| {
-                    if pid == 0 {
-                        "System Idle".into()
-                    } else if pid == 4 {
-                        "System Core".into()
-                    } else {
-                        format!("PID: {}", pid)
-                    }
-                });
-
-                let rport: u16 = remote
-                    .rsplit_once(':')
-                    .and_then(|(_, p)| p.parse().ok())
-                    .unwrap_or(0);
-                let is_safe = evaluate_connection_safety(&proc_name, rport);
-
-                list.push(ActiveConnection {
-                    process_name: proc_name,
-                    pid,
-                    local_addr: local,
-                    remote_addr: remote,
-                    protocol: "TCP".to_string(),
-                    state,
-                    is_safe,
-                });
-            } else if proto == "UDP" && parts.len() >= 4 {
-                let local = parts[1].to_string();
-                let remote = parts[2].to_string();
-                let pid_str = parts[3];
-                let pid: u32 = pid_str.parse().unwrap_or(0);
-
-                // Do not skip `*:*` for UDP — netstat almost always shows that
-                // for UDP listeners, and skipping them emptied the UDP list.
-
-                let proc_name = proc_map.get(&pid).cloned().unwrap_or_else(|| {
-                    if pid == 4 {
-                        "System Core".into()
-                    } else {
-                        format!("PID: {}", pid)
-                    }
-                });
-
-                list.push(ActiveConnection {
-                    process_name: proc_name,
-                    pid,
-                    local_addr: local,
-                    remote_addr: remote,
-                    protocol: "UDP".to_string(),
-                    state: "ACTIVE".to_string(),
-                    is_safe: true,
-                });
-            }
-        }
-
-        if list.len() > 150 {
-            Self::prioritize_for_truncate(&mut list);
-            list.truncate(150);
-        }
-
-        if let Ok(mut conns) = self.connections.write() {
-            *conns = list;
+            let _ = proc_map;
         }
     }
 }

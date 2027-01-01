@@ -115,62 +115,16 @@ fn find_spec(id: &str) -> Option<&'static FixSpec> {
     fix_specs().iter().find(|s| s.id == id)
 }
 
-fn silent_reg() -> std::process::Command {
-    crate::modules::system::dns_manager::silent_command("reg")
-}
-
 fn reg_read_dword(key: &str, name: &str) -> Option<u32> {
-    let output = silent_reg()
-        .args(["query", key, "/v", name, "/reg:64"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        if line.contains(name) && line.contains("REG_DWORD") {
-            let raw = line.split_whitespace().next_back()?;
-            let digits = raw.strip_prefix("0x").unwrap_or(raw);
-            return u32::from_str_radix(digits, 16).ok();
-        }
-    }
-    None
+    crate::modules::system::win32_reg::reg_read_dword(key, name)
 }
 
 fn reg_write_dword(key: &str, name: &str, value: u32) -> Result<(), String> {
-    let output = silent_reg()
-        .args([
-            "add",
-            key,
-            "/v",
-            name,
-            "/t",
-            "REG_DWORD",
-            "/d",
-            &value.to_string(),
-            "/f",
-            "/reg:64",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
+    crate::modules::system::win32_reg::reg_write_dword(key, name, value)
 }
 
 fn reg_delete_value(key: &str, name: &str) -> Result<(), String> {
-    let output = silent_reg()
-        .args(["delete", key, "/v", name, "/f", "/reg:64"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
+    crate::modules::system::win32_reg::reg_delete_value(key, name)
 }
 
 fn load_backups() -> Vec<BackupEntry> {
@@ -182,11 +136,33 @@ fn load_backups() -> Vec<BackupEntry> {
 
 fn save_backups(entries: &[BackupEntry]) -> Result<(), String> {
     let path = backup_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let json = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| e.to_string())
+    crate::modules::paths::atomic_write_file(&path, json.as_bytes())
+}
+
+fn apply_values_transactional<W, D>(
+    values: &[FixValue],
+    snapshot: &[BackupValue],
+    mut write_fn: W,
+    mut delete_fn: D,
+) -> Result<(), String>
+where
+    W: FnMut(&str, &str, u32) -> Result<(), String>,
+    D: FnMut(&str, &str) -> Result<(), String>,
+{
+    for (applied, value) in values.iter().enumerate() {
+        if let Err(err) = write_fn(value.key, value.name, value.dword) {
+            for prev in snapshot.iter().take(applied).rev() {
+                if prev.present {
+                    let _ = write_fn(&prev.key, &prev.name, prev.dword);
+                } else {
+                    let _ = delete_fn(&prev.key, &prev.name);
+                }
+            }
+            return Err(format!("step {applied} ({}) failed: {err}", value.name));
+        }
+    }
+    Ok(())
 }
 
 pub fn apply_fix(id: &str) -> Result<String, String> {
@@ -194,26 +170,43 @@ pub fn apply_fix(id: &str) -> Result<String, String> {
         return Err("unknown fix id".to_string());
     };
     let mut backups = load_backups();
-    if !backups.iter().any(|e| e.fix_id == spec.id) {
-        let mut backup_values = Vec::new();
-        for value in spec.values {
-            let current = reg_read_dword(value.key, value.name);
-            backup_values.push(BackupValue {
-                key: value.key.to_string(),
-                name: value.name.to_string(),
-                present: current.is_some(),
-                dword: current.unwrap_or(0),
-            });
-        }
+    let added_backup = !backups.iter().any(|e| e.fix_id == spec.id);
+    let snapshot: Vec<BackupValue> = if added_backup {
+        spec.values
+            .iter()
+            .map(|value| {
+                let current = reg_read_dword(value.key, value.name);
+                BackupValue {
+                    key: value.key.to_string(),
+                    name: value.name.to_string(),
+                    present: current.is_some(),
+                    dword: current.unwrap_or(0),
+                }
+            })
+            .collect()
+    } else {
+        backups
+            .iter()
+            .find(|e| e.fix_id == spec.id)
+            .map(|e| e.values.clone())
+            .unwrap_or_default()
+    };
+    if added_backup {
         backups.push(BackupEntry {
             fix_id: spec.id.to_string(),
             time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            values: backup_values,
+            values: snapshot.clone(),
         });
         save_backups(&backups)?;
     }
-    for value in spec.values {
-        reg_write_dword(value.key, value.name, value.dword)?;
+    if let Err(err) =
+        apply_values_transactional(spec.values, &snapshot, reg_write_dword, reg_delete_value)
+    {
+        if added_backup {
+            backups.retain(|e| e.fix_id != spec.id);
+            let _ = save_backups(&backups);
+        }
+        return Err(err);
     }
     Ok(format!("✓ {}: đã áp dụng", spec.title))
 }
@@ -316,5 +309,70 @@ mod tests {
         if !had_backup {
             assert!(rollback_fix("smbv1").is_err());
         }
+    }
+
+    #[test]
+    fn test_transactional_apply_rolls_back_on_step_failure() {
+        let values = [
+            FixValue {
+                key: "HKLM\\Test",
+                name: "A",
+                dword: 1,
+            },
+            FixValue {
+                key: "HKLM\\Test",
+                name: "B",
+                dword: 2,
+            },
+            FixValue {
+                key: "HKLM\\Test",
+                name: "C",
+                dword: 3,
+            },
+        ];
+        let snapshot = vec![
+            BackupValue {
+                key: "HKLM\\Test".to_string(),
+                name: "A".to_string(),
+                present: true,
+                dword: 10,
+            },
+            BackupValue {
+                key: "HKLM\\Test".to_string(),
+                name: "B".to_string(),
+                present: false,
+                dword: 0,
+            },
+            BackupValue {
+                key: "HKLM\\Test".to_string(),
+                name: "C".to_string(),
+                present: true,
+                dword: 30,
+            },
+        ];
+        let mut store = std::collections::HashMap::new();
+        store.insert("A".to_string(), 10u32);
+        store.insert("C".to_string(), 30u32);
+        let store_cell = std::cell::RefCell::new(store);
+        let res = apply_values_transactional(
+            &values,
+            &snapshot,
+            |_k, n, v| {
+                if n == "C" && v == 3 {
+                    return Err("simulated failure".to_string());
+                }
+                store_cell.borrow_mut().insert(n.to_string(), v);
+                Ok(())
+            },
+            |_k, n| {
+                store_cell.borrow_mut().remove(n);
+                Ok(())
+            },
+        );
+        assert!(res.is_err());
+        let final_store = store_cell.borrow();
+        assert_eq!(final_store.get("A"), Some(&10));
+        assert_eq!(final_store.get("B"), None);
+        assert_eq!(final_store.get("C"), Some(&30));
     }
 }

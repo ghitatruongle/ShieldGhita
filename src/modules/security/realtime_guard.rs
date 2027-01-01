@@ -21,6 +21,8 @@ struct FileStamp {
     size: u64,
 }
 
+type ContainmentHook = Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
+
 pub struct RealtimeGuard {
     enabled: AtomicBool,
     auto_quarantine: AtomicBool,
@@ -34,6 +36,7 @@ pub struct RealtimeGuard {
     watch_canary_in_folders: AtomicBool,
     lock_active: AtomicBool,
     locked_at_ms: AtomicU64,
+    containment_hook: OnceLock<ContainmentHook>,
 }
 
 impl RealtimeGuard {
@@ -51,7 +54,12 @@ impl RealtimeGuard {
             watch_canary_in_folders: AtomicBool::new(false),
             lock_active: AtomicBool::new(false),
             locked_at_ms: AtomicU64::new(0),
+            containment_hook: OnceLock::new(),
         }
+    }
+
+    pub fn attach_containment_hook(&self, hook: ContainmentHook) {
+        let _ = self.containment_hook.set(hook);
     }
 
     pub fn set_canary_autolock(&self, enabled: bool) {
@@ -72,10 +80,13 @@ impl RealtimeGuard {
     }
 
     pub fn force_unlock(&self) {
-        if self.lock_active.swap(false, Ordering::SeqCst)
-            && crate::modules::system::dns_manager::set_master_internet_lock(false).is_err()
-        {
-            self.lock_active.store(true, Ordering::SeqCst);
+        if self.lock_active.swap(false, Ordering::SeqCst) {
+            if let Some(hook) = self.containment_hook.get() {
+                let _ = hook(false);
+            }
+            if crate::modules::system::dns_manager::set_master_internet_lock(false).is_err() {
+                self.lock_active.store(true, Ordering::SeqCst);
+            }
         }
     }
 
@@ -109,15 +120,108 @@ impl RealtimeGuard {
         let running = Arc::clone(self);
         let _ = std::thread::Builder::new()
             .name("sg-realtime-guard".into())
-            .spawn(move || loop {
+            .spawn(move || {
+                running.run_event_loop();
+            });
+    }
+
+    #[cfg(windows)]
+    fn run_event_loop(&self) {
+        let dirs = watched_dirs();
+        let initial_changed = self.tick_paths(&dirs, None);
+        let _ = initial_changed;
+        let watchers: Vec<DirWatcher> = dirs.iter().filter_map(|d| DirWatcher::open(d)).collect();
+        if watchers.is_empty() {
+            loop {
                 std::thread::sleep(POLL_INTERVAL);
-                running.release_expired_lock();
-                if !running.enabled.load(Ordering::Relaxed) {
+                self.release_expired_lock();
+                if !self.enabled.load(Ordering::Relaxed) {
                     std::thread::sleep(IDLE_INTERVAL);
                     continue;
                 }
-                running.tick();
-            });
+                self.tick();
+            }
+        }
+        let events: Vec<windows::Win32::Foundation::HANDLE> =
+            watchers.iter().map(|w| w.event).collect();
+        let mut last_drive_check = Instant::now();
+        loop {
+            let wait = unsafe {
+                windows::Win32::System::Threading::WaitForMultipleObjects(&events, false, 1500)
+            };
+            self.release_expired_lock();
+            if !self.enabled.load(Ordering::Relaxed) {
+                std::thread::sleep(IDLE_INTERVAL);
+                continue;
+            }
+            if last_drive_check.elapsed() >= Duration::from_secs(5) {
+                self.detect_new_removable_drives();
+                last_drive_check = Instant::now();
+            }
+            let base = windows::Win32::Foundation::WAIT_OBJECT_0.0;
+            if wait.0 >= base && wait.0 < base + watchers.len() as u32 {
+                let idx = (wait.0 - base) as usize;
+                let (paths, overflow) = watchers[idx].collect_and_rearm();
+                if overflow {
+                    self.tick();
+                } else if !paths.is_empty() {
+                    self.tick_paths(&dirs, Some(&paths));
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn run_event_loop(&self) {
+        loop {
+            std::thread::sleep(POLL_INTERVAL);
+            self.release_expired_lock();
+            if !self.enabled.load(Ordering::Relaxed) {
+                std::thread::sleep(IDLE_INTERVAL);
+                continue;
+            }
+            self.tick();
+        }
+    }
+
+    fn tick_paths(&self, dirs: &[PathBuf], only_paths: Option<&[PathBuf]>) -> usize {
+        let mut changed: Vec<PathBuf> = Vec::new();
+        if let Some(paths) = only_paths {
+            for p in paths {
+                if p.is_file() {
+                    changed.push(p.clone());
+                }
+            }
+        } else {
+            let mut snapshot = match self.snapshot.lock() {
+                Ok(g) => g,
+                Err(_) => return 0,
+            };
+            let mut fresh: HashMap<PathBuf, FileStamp> = HashMap::new();
+            for dir in dirs {
+                collect_dir_stamps(dir, &mut fresh, &mut changed, &mut snapshot);
+            }
+            *snapshot = fresh;
+        }
+        let count = changed.len();
+        let canary_tampered = self.check_canaries(dirs);
+        if count >= MASS_MUTATION_THRESHOLD {
+            self.emit_incident(
+                "BULK_FILE_CHANGE",
+                "mass-mutation",
+                format!("Unusual mass file modification ({count} files)"),
+                "LOW",
+                "Many files changed at once — inspect processes if unexpected.".to_string(),
+            );
+            return count;
+        }
+        if canary_tampered {
+            return count;
+        }
+        for path in changed.iter().take(24) {
+            self.inspect_file(path);
+        }
+        count
     }
 
     fn tick(&self) {
@@ -227,24 +331,22 @@ impl RealtimeGuard {
                     if let Ok(mut hashes) = self.canary_hashes.lock() {
                         hashes.insert(canary.clone(), digest);
                     }
+                    let holders = find_locking_pids(&canary);
+                    let holder_note = if holders.is_empty() {
+                        "unknown PID".to_string()
+                    } else {
+                        holders
+                            .iter()
+                            .map(|(pid, name)| format!("{name} (PID {pid})"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
                     self.emit_incident(
                         "CANARY_TAMPER",
                         &canary.to_string_lossy(),
-                        crate::modules::i18n::tr4(
-                            "Tệp mồi (canary) bị sửa đổi hoặc mã hóa — dấu hiệu ransomware đang hoạt động",
-                            "Canary file modified or encrypted — signs of active ransomware",
-                            "金丝雀文件被修改或加密 — 疑似勒索软件正在活动",
-                            "Файл-приманка изменён или зашифрован — признаки шифровальщика",
-                        )
-                        .to_string(),
+                        format!("Canary tampered — suspected process: {holder_note}"),
                         "HIGH",
-                        crate::modules::i18n::tr4(
-                            "Nếu bạn KHÔNG bật tự khoá, mạng không bị ảnh hưởng — hãy kiểm tra tiến trình đáng ngờ bằng Task Manager.",
-                            "If auto-lock is off your network is untouched — inspect suspicious processes in Task Manager.",
-                            "若未开启自动锁定，网络不受影响 — 请在任务管理器检查可疑进程。",
-                            "Если автоблокировка выключена, сеть не затронута — проверьте процессы.",
-                        )
-                        .to_string(),
+                        "Review offending PID immediately and isolate if unauthorized.".to_string(),
                     );
                     true
                 }
@@ -482,6 +584,9 @@ impl RealtimeGuard {
         if self.lock_active.load(Ordering::SeqCst) {
             return;
         }
+        if let Some(hook) = self.containment_hook.get() {
+            let _ = hook(true);
+        }
         match crate::modules::system::dns_manager::set_master_internet_lock(true) {
             Ok(()) => {
                 self.locked_at_ms.store(now_millis(), Ordering::SeqCst);
@@ -577,6 +682,218 @@ fn collect_dir_stamps(
         }
         fresh.insert(path, stamp);
     }
+}
+
+#[cfg(windows)]
+struct DirWatcher {
+    dir: PathBuf,
+    handle: windows::Win32::Foundation::HANDLE,
+    event: windows::Win32::Foundation::HANDLE,
+    buf: Mutex<Vec<u8>>,
+    ov: Mutex<windows::Win32::System::IO::OVERLAPPED>,
+}
+
+#[cfg(windows)]
+impl Drop for DirWatcher {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::IO::CancelIoEx(self.handle, None);
+            let _ = windows::Win32::Foundation::CloseHandle(self.event);
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl DirWatcher {
+    fn open(dir: &Path) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows::Win32::System::Threading::CreateEventW;
+
+        let wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                FILE_LIST_DIRECTORY.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        }
+        .ok()?;
+        let event = unsafe { CreateEventW(None, true, false, None) }.ok()?;
+        let w = Self {
+            dir: dir.to_path_buf(),
+            handle,
+            event,
+            buf: Mutex::new(vec![0u8; 64 * 1024]),
+            ov: Mutex::new(windows::Win32::System::IO::OVERLAPPED {
+                hEvent: event,
+                ..Default::default()
+            }),
+        };
+        if !w.arm() {
+            return None;
+        }
+        Some(w)
+    }
+
+    fn arm(&self) -> bool {
+        use windows::Win32::Storage::FileSystem::{
+            ReadDirectoryChangesW, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+            FILE_NOTIFY_CHANGE_SIZE,
+        };
+        use windows::Win32::System::Threading::ResetEvent;
+        let (Ok(mut buf), Ok(mut ov)) = (self.buf.lock(), self.ov.lock()) else {
+            return false;
+        };
+        unsafe {
+            let _ = ResetEvent(self.event);
+        }
+        ov.hEvent = self.event;
+        let mut bytes_ret = 0u32;
+        unsafe {
+            ReadDirectoryChangesW(
+                self.handle,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                true,
+                FILE_NOTIFY_CHANGE_FILE_NAME
+                    | FILE_NOTIFY_CHANGE_LAST_WRITE
+                    | FILE_NOTIFY_CHANGE_SIZE,
+                Some(&mut bytes_ret),
+                Some(&mut *ov),
+                None,
+            )
+            .is_ok()
+        }
+    }
+
+    fn collect_and_rearm(&self) -> (Vec<PathBuf>, bool) {
+        use windows::Win32::Foundation::ERROR_NOTIFY_ENUM_DIR;
+        use windows::Win32::Storage::FileSystem::FILE_NOTIFY_INFORMATION;
+        use windows::Win32::System::IO::GetOverlappedResult;
+
+        let mut transferred = 0u32;
+        let mut overflow = false;
+        let mut paths = Vec::new();
+        if let (Ok(buf), Ok(ov)) = (self.buf.lock(), self.ov.lock()) {
+            let res = unsafe { GetOverlappedResult(self.handle, &*ov, &mut transferred, false) };
+            match res {
+                Ok(()) if transferred == 0 => overflow = true,
+                Ok(()) => {
+                    let mut offset = 0usize;
+                    let limit = (transferred as usize).min(buf.len());
+                    while offset + std::mem::size_of::<FILE_NOTIFY_INFORMATION>() <= limit {
+                        let info = unsafe {
+                            &*(buf.as_ptr().add(offset) as *const FILE_NOTIFY_INFORMATION)
+                        };
+                        let name_bytes = info.FileNameLength as usize;
+                        let name_chars = name_bytes / 2;
+                        let name_ptr = unsafe {
+                            buf.as_ptr().add(
+                                offset + std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName),
+                            ) as *const u16
+                        };
+                        let max_chars = limit.saturating_sub(
+                            offset + std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName),
+                        ) / 2;
+                        let rel = unsafe {
+                            String::from_utf16_lossy(std::slice::from_raw_parts(
+                                name_ptr,
+                                name_chars.min(max_chars),
+                            ))
+                        };
+                        if !rel.is_empty() {
+                            paths.push(self.dir.join(rel));
+                        }
+                        if info.NextEntryOffset == 0 {
+                            break;
+                        }
+                        offset = offset.saturating_add(info.NextEntryOffset as usize);
+                    }
+                }
+                Err(e) if e.code().0 as u32 == ERROR_NOTIFY_ENUM_DIR.0 => overflow = true,
+                Err(_) => {}
+            }
+        }
+        let _ = self.arm();
+        (paths, overflow)
+    }
+}
+
+#[cfg(windows)]
+fn find_locking_pids(path: &Path) -> Vec<(u32, String)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::RestartManager::{
+        RmEndSession, RmGetList, RmRegisterResources, RmStartSession, RM_PROCESS_INFO,
+    };
+    let mut session_handle = 0u32;
+    let mut session_key = [0u16; 64];
+    if unsafe { RmStartSession(&mut session_handle, 0, PWSTR(session_key.as_mut_ptr())) }
+        != ERROR_SUCCESS
+    {
+        return Vec::new();
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let files = [PCWSTR(wide.as_ptr())];
+    let mut out = Vec::new();
+    if unsafe { RmRegisterResources(session_handle, Some(&files), None, None) } == ERROR_SUCCESS {
+        let mut needed = 0u32;
+        let mut count = 16u32;
+        let mut reasons = 0u32;
+        let mut infos = vec![RM_PROCESS_INFO::default(); count as usize];
+        let rc = unsafe {
+            RmGetList(
+                session_handle,
+                &mut needed,
+                &mut count,
+                Some(infos.as_mut_ptr()),
+                &mut reasons,
+            )
+        };
+        if rc == ERROR_SUCCESS {
+            for info in infos.iter().take(count as usize) {
+                let pid = info.Process.dwProcessId;
+                if pid == 0 || pid == 4 || pid == std::process::id() {
+                    continue;
+                }
+                let nlen = info
+                    .strAppName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.strAppName.len());
+                let name = String::from_utf16_lossy(&info.strAppName[..nlen]);
+                out.push((pid, name));
+            }
+        }
+    }
+    unsafe {
+        let _ = RmEndSession(session_handle);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn find_locking_pids(_path: &Path) -> Vec<(u32, String)> {
+    Vec::new()
 }
 
 #[cfg(windows)]

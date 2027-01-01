@@ -1,3 +1,6 @@
+pub mod authenticode;
+pub mod pe;
+
 use crate::modules::i18n::{current_index, tr4, tr4_with};
 use md5::Digest as _;
 use serde::{Deserialize, Serialize};
@@ -269,7 +272,7 @@ pub fn scan_file<P: AsRef<Path>>(path: P) -> Result<FileScanReport, String> {
     let sha256_str = format!("{:x}", sha256_h.finalize());
 
     let entropy = calculate_entropy(&buffer);
-    let is_packed = entropy >= 7.2;
+    let mut is_packed = entropy >= 7.2;
 
     let is_pe = buffer.starts_with(b"MZ");
     let ext = p
@@ -687,6 +690,49 @@ pub fn scan_file<P: AsRef<Path>>(path: P) -> Result<FileScanReport, String> {
             snippet: sha256_str.chars().take(32).collect(),
         });
         risk_score = risk_score.saturating_add(80);
+    }
+
+    if is_pe {
+        let sections = pe::inspect_pe_sections(&buffer);
+        if let Some(high_sec) = sections
+            .iter()
+            .find(|s| s.raw_size >= 4096 && s.entropy >= 7.2)
+        {
+            is_packed = true;
+            findings.push(FileFinding {
+                severity: "MEDIUM".to_string(),
+                category: "PE Section Entropy".to_string(),
+                description: format!(
+                    "High entropy section {} ({:.2} bits/byte)",
+                    high_sec.name, high_sec.entropy
+                ),
+                snippet: high_sec.name.clone(),
+            });
+            risk_score = risk_score.saturating_add(15);
+        }
+        let iat_hits = pe::scan_suspicious_iat_apis(&buffer);
+        if iat_hits.len() >= 2 {
+            findings.push(FileFinding {
+                severity: "HIGH".to_string(),
+                category: "PE Imports".to_string(),
+                description: format!(
+                    "Suspicious injection APIs referenced: {}",
+                    iat_hits.join(", ")
+                ),
+                snippet: iat_hits.join(", "),
+            });
+            risk_score = risk_score.saturating_add(20);
+        }
+        let signer = authenticode::check_file_signature(p);
+        if signer == crate::modules::telemetry::cpu_map::SignerTrust::InvalidOrTampered {
+            findings.push(FileFinding {
+                severity: "HIGH".to_string(),
+                category: "Authenticode".to_string(),
+                description: "PE digital signature is invalid or tampered".to_string(),
+                snippet: file_name.clone(),
+            });
+            risk_score = risk_score.saturating_add(25);
+        }
     }
 
     risk_score = risk_score.clamp(0, 100);

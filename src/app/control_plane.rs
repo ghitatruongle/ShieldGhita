@@ -2,14 +2,10 @@ use crate::modules::service::pipe::{token_path, PIPE_NAME};
 use crate::modules::service::protocol::{
     encode_frame, CoreRequest, CoreResponse, CoreSnapshot, MAX_FRAME_BYTES,
 };
-use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static IPC_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static INFLIGHT_IPC_CALLS: AtomicUsize = AtomicUsize::new(0);
-const MAX_INFLIGHT_IPC_CALLS: usize = 8;
 
 fn record_error(message: String) {
     if let Ok(mut errors) = IPC_ERRORS.lock() {
@@ -30,47 +26,188 @@ pub fn last_ipc_errors() -> Vec<String> {
 
 pub struct CoreClient;
 
-fn open_pipe() -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(PIPE_NAME)
-}
-
-fn read_frame(stream: &mut std::fs::File) -> Result<CoreResponse, String> {
-    let mut prefix = [0u8; 4];
-    read_exact_or_drop(stream, &mut prefix)?;
-    let len = u32::from_le_bytes(prefix);
-    if len == 0 || len > MAX_FRAME_BYTES {
-        return Err("bad frame".to_string());
-    }
-    let mut buf = vec![0u8; len as usize];
-    read_exact_or_drop(stream, &mut buf)?;
-    serde_json::from_slice(&buf).map_err(|e| format!("decode: {e}"))
-}
-
-fn read_exact_or_drop(stream: &mut std::fs::File, buf: &mut [u8]) -> Result<(), String> {
-    match stream.read_exact(buf) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Err("pipe closed".to_string()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 pub fn stored_token() -> String {
     std::fs::read_to_string(token_path())
         .map(|t| t.trim().to_string())
         .unwrap_or_default()
 }
 
-fn open_and_authenticate() -> Result<std::fs::File, String> {
-    let mut file = match open_pipe() {
-        Ok(file) => file,
-        Err(_) => {
-            record_error("pipe unavailable".to_string());
-            return Err("service pipe unavailable".to_string());
+#[cfg(windows)]
+struct OverlappedPipe {
+    handle: windows::Win32::Foundation::HANDLE,
+    event: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for OverlappedPipe {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.event);
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
         }
-    };
+    }
+}
+
+#[cfg(windows)]
+impl OverlappedPipe {
+    fn open() -> Result<Self, String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING,
+        };
+        use windows::Win32::System::Threading::CreateEventW;
+
+        let wide: Vec<u16> = PIPE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        }
+        .map_err(|_| "service pipe unavailable".to_string())?;
+        let event = unsafe { CreateEventW(None, true, false, None) }.map_err(|e| {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+            }
+            format!("CreateEventW: {e}")
+        })?;
+        Ok(Self { handle, event })
+    }
+
+    fn write_all(&self, data: &[u8], deadline: Instant) -> Result<(), String> {
+        use windows::Win32::Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0};
+        use windows::Win32::Storage::FileSystem::WriteFile;
+        use windows::Win32::System::Threading::{ResetEvent, WaitForSingleObject};
+        use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("ipc timeout".to_string());
+            }
+            let wait_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+            unsafe {
+                let _ = ResetEvent(self.event);
+            }
+            let mut ov = OVERLAPPED {
+                hEvent: self.event,
+                ..Default::default()
+            };
+            let mut written = 0u32;
+            let res = unsafe {
+                WriteFile(
+                    self.handle,
+                    Some(&data[offset..]),
+                    Some(&mut written),
+                    Some(&mut ov),
+                )
+            };
+            if let Err(err) = res {
+                if err.code().0 as u32 != ERROR_IO_PENDING.0 {
+                    return Err(format!("pipe write: {err}"));
+                }
+                let wait = unsafe { WaitForSingleObject(self.event, wait_ms) };
+                if wait != WAIT_OBJECT_0 {
+                    unsafe {
+                        let _ = CancelIoEx(self.handle, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(self.handle, &ov, &mut dummy, true);
+                    }
+                    return Err("ipc timeout".to_string());
+                }
+                unsafe {
+                    GetOverlappedResult(self.handle, &ov, &mut written, false)
+                        .map_err(|e| format!("pipe write result: {e}"))?;
+                }
+            }
+            if written == 0 {
+                return Err("pipe closed".to_string());
+            }
+            offset += written as usize;
+        }
+        Ok(())
+    }
+
+    fn read_exact(&self, buf: &mut [u8], deadline: Instant) -> Result<(), String> {
+        use windows::Win32::Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0};
+        use windows::Win32::Storage::FileSystem::ReadFile;
+        use windows::Win32::System::Threading::{ResetEvent, WaitForSingleObject};
+        use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+        let mut offset = 0usize;
+        while offset < buf.len() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("ipc timeout".to_string());
+            }
+            let wait_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+            unsafe {
+                let _ = ResetEvent(self.event);
+            }
+            let mut ov = OVERLAPPED {
+                hEvent: self.event,
+                ..Default::default()
+            };
+            let mut read = 0u32;
+            let res = unsafe {
+                ReadFile(
+                    self.handle,
+                    Some(&mut buf[offset..]),
+                    Some(&mut read),
+                    Some(&mut ov),
+                )
+            };
+            if let Err(err) = res {
+                if err.code().0 as u32 != ERROR_IO_PENDING.0 {
+                    return Err("pipe closed".to_string());
+                }
+                let wait = unsafe { WaitForSingleObject(self.event, wait_ms) };
+                if wait != WAIT_OBJECT_0 {
+                    unsafe {
+                        let _ = CancelIoEx(self.handle, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(self.handle, &ov, &mut dummy, true);
+                    }
+                    return Err("ipc timeout".to_string());
+                }
+                unsafe {
+                    GetOverlappedResult(self.handle, &ov, &mut read, false)
+                        .map_err(|_| "pipe closed".to_string())?;
+                }
+            }
+            if read == 0 {
+                return Err("pipe closed".to_string());
+            }
+            offset += read as usize;
+        }
+        Ok(())
+    }
+
+    fn read_frame(&self, deadline: Instant) -> Result<CoreResponse, String> {
+        let mut prefix = [0u8; 4];
+        self.read_exact(&mut prefix, deadline)?;
+        let len = u32::from_le_bytes(prefix);
+        if len == 0 || len > MAX_FRAME_BYTES {
+            return Err("bad frame".to_string());
+        }
+        let mut buf = vec![0u8; len as usize];
+        self.read_exact(&mut buf, deadline)?;
+        serde_json::from_slice(&buf).map_err(|e| format!("decode: {e}"))
+    }
+}
+
+#[cfg(windows)]
+fn open_and_authenticate(deadline: Instant) -> Result<OverlappedPipe, String> {
+    let pipe = OverlappedPipe::open().inspect_err(|_| {
+        record_error("pipe unavailable".to_string());
+    })?;
     let token = stored_token();
     if token.len() < 64 {
         record_error("no service token (app must run elevated)".to_string());
@@ -78,10 +215,9 @@ fn open_and_authenticate() -> Result<std::fs::File, String> {
     }
     let payload = serde_json::to_vec(&CoreRequest::Hello { token }).map_err(|e| e.to_string())?;
     let frame = encode_frame(&payload).map_err(|e| e.to_string())?;
-    file.write_all(&frame).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
-    match read_frame(&mut file)? {
-        CoreResponse::Ok => Ok(file),
+    pipe.write_all(&frame, deadline)?;
+    match pipe.read_frame(deadline)? {
+        CoreResponse::Ok => Ok(pipe),
         CoreResponse::Err { code } => {
             record_error(format!("handshake rejected: {code}"));
             Err(format!("handshake rejected: {code}"))
@@ -93,45 +229,38 @@ fn open_and_authenticate() -> Result<std::fs::File, String> {
     }
 }
 
-fn call_inner(request: CoreRequest) -> Result<CoreResponse, String> {
-    let mut file = open_and_authenticate()?;
+#[cfg(windows)]
+fn call_inner(request: CoreRequest, timeout: Duration) -> Result<CoreResponse, String> {
+    let deadline = Instant::now() + timeout;
+    let pipe = open_and_authenticate(deadline)?;
     let payload = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     let frame = encode_frame(&payload).map_err(|e| e.to_string())?;
-    file.write_all(&frame).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
-    match read_frame(&mut file) {
-        Ok(response) => Ok(response),
-        Err(e) => {
-            record_error(e.clone());
-            Err(e)
-        }
-    }
+    pipe.write_all(&frame, deadline)?;
+    pipe.read_frame(deadline).inspect_err(|e| {
+        record_error(e.clone());
+    })
+}
+
+#[cfg(not(windows))]
+fn call_inner(_request: CoreRequest, _timeout: Duration) -> Result<CoreResponse, String> {
+    Err("service pipe unavailable".to_string())
 }
 
 impl CoreClient {
     pub fn call(request: CoreRequest, timeout: Duration) -> Result<CoreResponse, String> {
-        if INFLIGHT_IPC_CALLS.load(Ordering::SeqCst) >= MAX_INFLIGHT_IPC_CALLS {
-            record_error("ipc busy: hung calls hit the inflight cap".to_string());
-            return Err("ipc busy: service not responding".to_string());
-        }
-        INFLIGHT_IPC_CALLS.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let result = call_inner(request);
-            INFLIGHT_IPC_CALLS.fetch_sub(1, Ordering::SeqCst);
-            let _ = tx.send(result);
-        });
-        match rx.recv_timeout(timeout) {
-            Ok(result) => result,
-            Err(_) => {
-                record_error("ipc timeout".to_string());
-                Err("ipc timeout".to_string())
-            }
-        }
+        call_inner(request, timeout)
     }
 
-    pub fn handshake(_timeout: Duration) -> Result<(), String> {
-        open_and_authenticate().map(|_| ())
+    pub fn handshake(timeout: Duration) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            open_and_authenticate(Instant::now() + timeout).map(|_| ())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = timeout;
+            Err("service pipe unavailable".to_string())
+        }
     }
 
     pub fn snapshot(tab: i32, known_hash: u64, timeout: Duration) -> Result<CoreSnapshot, String> {

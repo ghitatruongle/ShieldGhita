@@ -1,4 +1,78 @@
 use super::*;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Debug, Clone)]
+struct UpstreamState {
+    ewma_rtt_ms: f64,
+    consecutive_failures: u32,
+    circuit_open_until: Option<Instant>,
+}
+
+impl Default for UpstreamState {
+    fn default() -> Self {
+        Self {
+            ewma_rtt_ms: 100.0,
+            consecutive_failures: 0,
+            circuit_open_until: None,
+        }
+    }
+}
+
+const CIRCUIT_FAIL_THRESHOLD: u32 = 3;
+const CIRCUIT_OPEN_DURATION: Duration = Duration::from_secs(30);
+
+fn upstream_health_map() -> &'static Mutex<HashMap<String, UpstreamState>> {
+    static MAP: OnceLock<Mutex<HashMap<String, UpstreamState>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_upstream_success(url: &str, rtt_ms: f64) {
+    if let Ok(mut map) = upstream_health_map().lock() {
+        let entry = map.entry(url.to_string()).or_default();
+        entry.ewma_rtt_ms = entry.ewma_rtt_ms * 0.7 + rtt_ms * 0.3;
+        entry.consecutive_failures = 0;
+        entry.circuit_open_until = None;
+    }
+}
+
+fn record_upstream_failure(url: &str) {
+    if let Ok(mut map) = upstream_health_map().lock() {
+        let entry = map.entry(url.to_string()).or_default();
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        if entry.consecutive_failures >= CIRCUIT_FAIL_THRESHOLD {
+            entry.circuit_open_until = Some(Instant::now() + CIRCUIT_OPEN_DURATION);
+        }
+    }
+}
+
+fn rank_healthy_upstreams(urls: &[String]) -> Vec<String> {
+    let now = Instant::now();
+    let mut healthy: Vec<(f64, String)> = Vec::new();
+    let mut half_open: Vec<String> = Vec::new();
+    if let Ok(map) = upstream_health_map().lock() {
+        for url in urls {
+            match map.get(url) {
+                Some(st) => match st.circuit_open_until {
+                    Some(until) if now < until => continue,
+                    Some(_) => half_open.push(url.clone()),
+                    None => healthy.push((st.ewma_rtt_ms, url.clone())),
+                },
+                None => healthy.push((100.0, url.clone())),
+            }
+        }
+    } else {
+        return urls.to_vec();
+    }
+    healthy.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out: Vec<String> = healthy.into_iter().map(|(_, u)| u).collect();
+    out.extend(half_open);
+    if out.is_empty() {
+        urls.iter().take(1).cloned().collect()
+    } else {
+        out
+    }
+}
 
 impl DnsBlocker {
     pub fn build_a_query(host: &str) -> Option<Vec<u8>> {
@@ -104,13 +178,14 @@ impl DnsBlocker {
         doh_urls: &[String],
     ) -> Option<std::net::IpAddr> {
         let query = Self::build_a_query(host)?;
+        let ranked = rank_healthy_upstreams(doh_urls);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
-        for url in doh_urls {
+        for url in ranked {
             let client = client.clone();
-            let url = url.clone();
             let query = query.clone();
             let tx = tx.clone();
             tokio::spawn(async move {
+                let t0 = Instant::now();
                 let resp = tokio::time::timeout(
                     Duration::from_millis(1500),
                     client
@@ -123,6 +198,7 @@ impl DnsBlocker {
                 .await;
                 if let Ok(Ok(resp)) = resp {
                     if !resp.status().is_success() {
+                        record_upstream_failure(&url);
                         return;
                     }
                     const MAX_DOH_BYTES: usize = 64 * 1024;
@@ -131,10 +207,13 @@ impl DnsBlocker {
                         if bytes.len() <= MAX_DOH_BYTES
                             && Self::response_matches_query(&bytes, &query)
                         {
+                            record_upstream_success(&url, t0.elapsed().as_secs_f64() * 1000.0);
                             let _ = tx.send(bytes.to_vec()).await;
+                            return;
                         }
                     }
                 }
+                record_upstream_failure(&url);
             });
         }
         drop(tx);
@@ -147,15 +226,16 @@ impl DnsBlocker {
         query_packet: &[u8],
         doh_urls: &[String],
     ) -> Option<Vec<u8>> {
+        let ranked = rank_healthy_upstreams(doh_urls);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
 
-        for url in doh_urls.iter() {
+        for url in ranked {
             let client = self.http_client.clone();
-            let url = url.clone();
             let pkt = query_packet.to_vec();
             let tx_clone = tx.clone();
 
             tokio::spawn(async move {
+                let t0 = Instant::now();
                 let res = tokio::time::timeout(
                     Duration::from_millis(800),
                     client
@@ -169,7 +249,6 @@ impl DnsBlocker {
 
                 if let Ok(Ok(resp)) = res {
                     if resp.status().is_success() {
-                        // Cap DoH body and keep the read under the same budget.
                         const MAX_DOH_BYTES: usize = 64 * 1024;
                         let read =
                             tokio::time::timeout(Duration::from_millis(800), resp.bytes()).await;
@@ -177,11 +256,14 @@ impl DnsBlocker {
                             if bytes.len() <= MAX_DOH_BYTES
                                 && Self::response_matches_query(&bytes, &pkt)
                             {
+                                record_upstream_success(&url, t0.elapsed().as_secs_f64() * 1000.0);
                                 let _ = tx_clone.send(bytes.to_vec()).await;
+                                return;
                             }
                         }
                     }
                 }
+                record_upstream_failure(&url);
             });
         }
 
@@ -191,5 +273,25 @@ impl DnsBlocker {
             Ok(Some(resp)) => Some(resp),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_upstream_circuit_breaker_and_ranking() {
+        let fast = "https://fast-test.invalid/dns-query".to_string();
+        let slow = "https://slow-test.invalid/dns-query".to_string();
+        let dead = "https://dead-test.invalid/dns-query".to_string();
+        record_upstream_success(&fast, 15.0);
+        record_upstream_success(&slow, 250.0);
+        for _ in 0..CIRCUIT_FAIL_THRESHOLD {
+            record_upstream_failure(&dead);
+        }
+        let ranked = rank_healthy_upstreams(&[dead.clone(), slow.clone(), fast.clone()]);
+        assert_eq!(ranked.first(), Some(&fast));
+        assert!(!ranked.contains(&dead));
     }
 }

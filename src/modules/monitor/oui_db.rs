@@ -1,3 +1,44 @@
+fn lookup_virtualization_prefix(oui: &str) -> Option<&'static str> {
+    match oui {
+        "0242AC" => Some("Docker Container (Mạng cầu ảo)"),
+        "000C29" | "005056" => Some("VMware Inc. (Máy ảo ESXi / Workstation)"),
+        "080027" => Some("Oracle VirtualBox (Máy ảo VM)"),
+        "00155D" => Some("Microsoft Hyper-V / WSL2 (Máy ảo Windows)"),
+        "525400" => Some("QEMU / KVM (Virtual Network Adapter)"),
+        _ => None,
+    }
+}
+
+const MA_M_TABLE: &[(&str, &str)] = &[
+    ("04C06F", "IEEE MA-M Device"),
+    ("28F537", "IEEE MA-M Device"),
+    ("3C24F0", "IEEE MA-M Device"),
+    ("500B91", "IEEE MA-M Device"),
+    ("74F8DB", "IEEE MA-M Device"),
+    ("885D90", "IEEE MA-M Device"),
+];
+
+const MA_S_TABLE: &[(&str, &str)] = &[
+    ("70B3D5", "IEEE MA-S Block (IoT / Industrial)"),
+    ("8C1F64", "IEEE MA-S Block (IoT / Embedded)"),
+];
+
+fn lookup_ma_m(prefix7: &str) -> Option<&'static str> {
+    let p6 = &prefix7[..6];
+    MA_M_TABLE
+        .binary_search_by_key(&p6, |(k, _)| *k)
+        .ok()
+        .map(|i| MA_M_TABLE[i].1)
+}
+
+fn lookup_ma_s(prefix9: &str) -> Option<&'static str> {
+    let p6 = &prefix9[..6];
+    MA_S_TABLE
+        .binary_search_by_key(&p6, |(k, _)| *k)
+        .ok()
+        .map(|i| MA_S_TABLE[i].1)
+}
+
 pub fn lookup_vendor(mac: &str) -> String {
     let mut clean = [0u8; 12];
     let mut n = 0usize;
@@ -21,6 +62,20 @@ pub fn lookup_vendor(mac: &str) -> String {
     }
 
     let hex = std::str::from_utf8(&clean[..n]).unwrap_or("");
+    let oui = &hex[0..6];
+    if let Some(virt) = lookup_virtualization_prefix(oui) {
+        return virt.into();
+    }
+    if n >= 9 {
+        if let Some(mas) = lookup_ma_s(&hex[0..9]) {
+            return mas.into();
+        }
+    }
+    if n >= 7 {
+        if let Some(mam) = lookup_ma_m(&hex[0..7]) {
+            return mam.into();
+        }
+    }
     if let Ok(first_byte) = u8::from_str_radix(&hex[0..2], 16) {
         if (first_byte & 0x02) != 0 {
             return crate::modules::i18n::tr(
@@ -32,7 +87,6 @@ pub fn lookup_vendor(mac: &str) -> String {
         }
     }
 
-    let oui = &hex[0..6];
     match oui {
         // --- Apple Inc. (iPhone / iPad / Mac / Apple Watch / Apple TV) ---
         "000393" | "000502" | "000A27" | "000A95" | "000D93" | "0010FA" | "001124" | "001451"
@@ -397,6 +451,14 @@ mod tests {
     #[test]
     fn test_lookup_vendor_randomized_mac() {
         assert!(lookup_vendor("DA:A1:19:AA:BB:CC").contains("MAC riêng tư"));
+    }
+
+    #[test]
+    fn test_lookup_vendor_docker_before_laa_check() {
+        assert!(lookup_vendor("02:42:AC:11:00:02").contains("Docker"));
+        assert!(lookup_vendor("00:50:56:AA:BB:CC").contains("VMware"));
+        assert!(lookup_vendor("70:B3:D5:12:34:56").contains("IEEE MA-S"));
+        assert!(lookup_vendor("8C:1F:64:01:23:45").contains("IEEE MA-S"));
     }
 
     #[test]

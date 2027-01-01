@@ -237,11 +237,19 @@ pub fn is_critical_process(pid: u32, name: &str) -> bool {
         "smss.exe",
         "csrss.exe",
         "wininit.exe",
+        "winlogon.exe",
         "services.exe",
         "lsass.exe",
         "svchost.exe",
         "fontdrvhost.exe",
         "dwm.exe",
+        "sihost.exe",
+        "msmpeng.exe",
+        "nissrv.exe",
+        "securityhealthservice.exe",
+        "audiodg.exe",
+        "system",
+        "system idle process",
         "registry",
         "memory compression",
         "shield_ghita.exe",
@@ -250,53 +258,59 @@ pub fn is_critical_process(pid: u32, name: &str) -> bool {
     critical_names.iter().any(|&c| lower == c)
 }
 
-pub fn all_processes() -> Vec<ProcessMemory> {
-    use sysinfo::{ProcessRefreshKind, RefreshKind, System, UpdateKind};
-    let mut sys = System::new_with_specifics(
-        RefreshKind::new().with_processes(
-            // `with_exe` is required: the default is UpdateKind::Never, which
-            // leaves p.exe() empty and would silently break "Open folder".
-            ProcessRefreshKind::new()
-                .with_memory()
-                .with_exe(UpdateKind::OnlyIfNotSet),
-        ),
-    );
-    sys.refresh_processes();
-    let total_ram = sys.total_memory() as f64;
-    let mut rows: Vec<ProcessMemory> = sys
-        .processes()
-        .iter()
-        .map(|(pid, p)| {
-            let p_u32 = pid.as_u32();
+pub fn check_live_pid_critical(pid: u32) -> Result<Option<(String, String)>, String> {
+    if pid == 0 || pid == 4 || pid == std::process::id() {
+        return Err(crate::modules::i18n::tr4(
+            "Không được thao tác trên tiến trình hệ thống hoặc chính ứng dụng",
+            "Refusing to act on a core system process or self",
+            "拒绝操作系统核心进程或本程序",
+            "Запрещено воздействие на системный процесс или само приложение",
+        )
+        .to_string());
+    }
+    use sysinfo::{Pid, System};
+    let key = Pid::from_u32(pid);
+    let mut sys = System::new();
+    if sys.refresh_process(key) {
+        if let Some(p) = sys.process(key) {
             let name = p.name().to_string();
-            let working_set_mb = p.memory() as f64 / MB;
-            let percent_ram = if total_ram > 0.0 {
-                ((p.memory() as f64 / total_ram) * 100.0).clamp(0.0, 100.0)
-            } else {
-                0.0
-            };
-            let exe_path = p
+            let exe = p
                 .exe()
-                .and_then(|path| path.to_str())
-                .unwrap_or("")
-                .to_string();
-            let is_critical = is_critical_process(p_u32, &name);
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if is_critical_process(pid, &name) {
+                return Err(format!(
+                    "{} '{name}'",
+                    crate::modules::i18n::tr4(
+                        "Không được thao tác trên tiến trình được bảo vệ",
+                        "Refusing to act on protected process",
+                        "拒绝操作受保护进程",
+                        "Запрещено воздействие на защищённый процесс",
+                    )
+                ));
+            }
+            return Ok(Some((name, exe)));
+        }
+    }
+    Ok(None)
+}
+
+pub fn all_processes() -> Vec<ProcessMemory> {
+    let rows = crate::modules::telemetry::global_hub()
+        .refresh_processes(std::time::Duration::from_millis(500));
+    rows.into_iter()
+        .map(|p| {
+            let is_critical = is_critical_process(p.pid, &p.name);
             ProcessMemory {
-                pid: p_u32,
-                name,
-                working_set_mb,
-                percent_ram,
-                exe_path,
+                pid: p.pid,
+                name: p.name,
+                working_set_mb: p.working_set_mb,
+                percent_ram: p.percent_ram,
+                exe_path: p.exe_path,
                 is_critical,
             }
         })
-        .collect();
-    rows.sort_by(|a, b| {
-        b.working_set_mb
-            .partial_cmp(&a.working_set_mb)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    rows
+        .collect()
 }
 
 pub fn top_processes(limit: usize) -> Vec<ProcessMemory> {
@@ -306,23 +320,7 @@ pub fn top_processes(limit: usize) -> Vec<ProcessMemory> {
 }
 
 pub fn terminate_process_by_pid(pid: u32) -> Result<(), String> {
-    if pid == 0 || pid == 4 || pid == std::process::id() {
-        return Err("Cannot terminate core system process".to_string());
-    }
-    // Re-check criticality against the LIVE process name: the UI model is
-    // refreshed every ~3s, so a PID clicked by the user may already have been
-    // recycled onto a protected system process. Never trust the client flag.
-    use sysinfo::{Pid, System};
-    let key = Pid::from_u32(pid);
-    let mut sys = System::new();
-    if sys.refresh_process(key) {
-        if let Some(p) = sys.process(key) {
-            let name = p.name().to_string();
-            if is_critical_process(pid, &name) {
-                return Err(format!("Cannot terminate protected process '{name}'"));
-            }
-        }
-    }
+    check_live_pid_critical(pid)?;
     enable_privilege("SeDebugPrivilege");
     unsafe {
         let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);

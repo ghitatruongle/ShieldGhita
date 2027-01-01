@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -11,10 +10,28 @@ fn eicar_mark() -> Vec<u8> {
     mark
 }
 
-fn builtin_hashes() -> HashSet<String> {
-    let mut set = HashSet::new();
-    set.insert("275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f".to_string());
-    set
+fn hex_to_digest(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let bytes = hex.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = (bytes[i * 2] as char).to_digit(16)?;
+        let lo = (bytes[i * 2 + 1] as char).to_digit(16)?;
+        out[i] = ((hi << 4) | lo) as u8;
+    }
+    Some(out)
+}
+
+fn builtin_hashes() -> Vec<[u8; 32]> {
+    let mut v = Vec::new();
+    if let Some(d) =
+        hex_to_digest("275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f")
+    {
+        v.push(d);
+    }
+    v
 }
 
 fn signature_store_path() -> PathBuf {
@@ -24,10 +41,10 @@ fn signature_store_path() -> PathBuf {
         .join("signatures.json")
 }
 
-static DB: OnceLock<RwLock<Arc<HashSet<String>>>> = OnceLock::new();
+static DB: OnceLock<RwLock<Arc<Vec<[u8; 32]>>>> = OnceLock::new();
 
-fn parse_db_text(text: &str) -> HashSet<String> {
-    let mut set = builtin_hashes();
+fn parse_db_text(text: &str) -> Vec<[u8; 32]> {
+    let mut list = builtin_hashes();
     for line in text.lines() {
         let entry = line
             .split('#')
@@ -35,26 +52,30 @@ fn parse_db_text(text: &str) -> HashSet<String> {
             .unwrap_or(line)
             .trim()
             .trim_matches(',')
-            .trim_matches('"')
-            .to_ascii_lowercase();
-        if entry.len() == 64 && entry.bytes().all(|b| b.is_ascii_hexdigit()) {
-            set.insert(entry);
+            .trim_matches('"');
+        if let Some(digest) = hex_to_digest(entry) {
+            list.push(digest);
         }
     }
-    set
+    list.sort_unstable();
+    list.dedup();
+    list
 }
 
-fn load() -> Arc<HashSet<String>> {
-    let mut set = builtin_hashes();
-    if let Ok(text) = std::fs::read_to_string(signature_store_path()) {
+fn load() -> Arc<Vec<[u8; 32]>> {
+    let list = if let Ok(text) = std::fs::read_to_string(signature_store_path()) {
         if text.len() <= MAX_SIGNATURE_DB_BYTES {
-            set.extend(parse_db_text(&text));
+            parse_db_text(&text)
+        } else {
+            builtin_hashes()
         }
-    }
-    Arc::new(set)
+    } else {
+        builtin_hashes()
+    };
+    Arc::new(list)
 }
 
-fn db_ref() -> Arc<HashSet<String>> {
+fn db_ref() -> Arc<Vec<[u8; 32]>> {
     let cell = DB.get_or_init(|| RwLock::new(load()));
     cell.read()
         .map(|guard| guard.clone())
@@ -62,7 +83,10 @@ fn db_ref() -> Arc<HashSet<String>> {
 }
 
 pub fn lookup_hash(sha256_hex: &str) -> bool {
-    db_ref().contains(&sha256_hex.to_ascii_lowercase())
+    let Some(digest) = hex_to_digest(sha256_hex.trim()) else {
+        return false;
+    };
+    db_ref().binary_search(&digest).is_ok()
 }
 
 pub fn contains_eicar_mark(content: &[u8]) -> bool {
@@ -105,12 +129,12 @@ pub async fn update_from_url(client: &reqwest::Client, url: &str) -> Result<usiz
     let parsed = parse_db_text(&text);
     let total = parsed.len();
     let store = signature_store_path();
-    if let Some(parent) = store.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let joined: Vec<String> = parsed.into_iter().collect();
+    let joined: Vec<String> = parsed
+        .into_iter()
+        .map(|d| d.iter().map(|b| format!("{b:02x}")).collect())
+        .collect();
     let payload = serde_json::to_string(&joined).map_err(|e| e.to_string())?;
-    std::fs::write(&store, payload).map_err(|e| e.to_string())?;
+    crate::modules::paths::atomic_write_file(&store, payload.as_bytes())?;
     reload();
     Ok(total)
 }
@@ -122,10 +146,8 @@ mod tests {
 
     #[test]
     fn test_eicar_mark_hash_matches_builtin_signature() {
-        let digest = Sha256::digest(eicar_mark());
-        let hex = format!("{:x}", digest);
-        assert!(builtin_hashes().contains(&hex));
-        assert_eq!(hex.len(), 64);
+        let digest: [u8; 32] = Sha256::digest(eicar_mark()).into();
+        assert!(builtin_hashes().contains(&digest));
     }
 
     #[test]
@@ -133,6 +155,7 @@ mod tests {
         let digest = Sha256::digest(eicar_mark());
         let hex = format!("{:x}", digest);
         assert!(lookup_hash(&hex));
+        assert!(lookup_hash(&hex.to_ascii_uppercase()));
         assert!(!lookup_hash(
             "0000000000000000000000000000000000000000000000000000000000000000"
         ));
@@ -153,6 +176,9 @@ mod tests {
             "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f\n# comment\nnot-a-hash\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
         );
         assert_eq!(parsed.len(), 2);
-        assert!(parsed.contains("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+        let empty =
+            hex_to_digest("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+                .unwrap();
+        assert!(parsed.binary_search(&empty).is_ok());
     }
 }

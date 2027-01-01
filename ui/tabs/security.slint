@@ -25,11 +25,10 @@ component LanDeviceRow inherits Rectangle {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 14px;
-        alignment: start;
 
         VerticalLayout {
             alignment: center;
-            min-width: 250px;
+            min-width: 220px;
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: device.name; font-size: 13px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
@@ -136,7 +135,6 @@ component IncidentRow inherits Rectangle {
         padding-top: 8px;
         padding-bottom: 8px;
         spacing: 14px;
-        alignment: start;
 
         VerticalLayout {
             alignment: center;
@@ -198,7 +196,7 @@ component IncidentRow inherits Rectangle {
                 VerticalLayout {
                     padding: 6px;
                     Text {
-                        text: (I18n.t("🛡️ Biện pháp IPS: ", "🛡️ IPS Action: ", "🛡️ IPS 处置: ")) + inc.mitigation;
+                        text: (I18n.t("🛡 Biện pháp IPS: ", "🛡 IPS Action: ", "🛡 IPS 处置: ")) + inc.mitigation;
                         font-size: 11px;
                         font-weight: 700;
                         color: Theme.mint;
@@ -243,7 +241,7 @@ export component SecurityTab inherits Rectangle {
                                 spacing: 4px;
                                 HorizontalLayout {
                                     spacing: 4px;
-                                    Text { text: I18n.t("🛡️ HỆ THỐNG PHÁT HIỆN TẤN CÔNG (IDS)", "🛡️ INTRUSION DETECTION (IDS)", "🛡️ 入侵检测系统 (IDS)"); font-size: 11px; font-weight: 700; color: Theme.accent; horizontal-stretch: 1; overflow: elide; }
+                                    Text { text: I18n.t("🛡 HỆ THỐNG PHÁT HIỆN TẤN CÔNG (IDS)", "🛡 INTRUSION DETECTION (IDS)", "🛡 入侵检测系统 (IDS)"); font-size: 11px; font-weight: 700; color: Theme.accent; horizontal-stretch: 1; overflow: elide; }
                                     TooltipBadge {
                                         tip: I18n.t4("Phát hiện DNS Flood, DNS Tunneling (phân tích entropy), miền DGA và chặn TLD .onion/.bit/.bazar. Mặc định TẮT — bật trong tab Cài đặt. Giới hạn tần suất DNS vẫn luôn chạy kể cả khi IDS tắt.", "Detects DNS floods, DNS tunneling (entropy analysis), DGA domains, and drops the .onion/.bit/.bazar TLDs. OFF by default — enable it in Settings. The DNS rate limit stays active even while IDS is off.", "检测 DNS 洪泛、DNS 隧道（熵分析）、DGA 域名，并拦截 .onion/.bit/.bazar 顶级域。默认关闭 — 请在“设置”中开启。DNS 速率限制即使在 IDS 关闭时也始终生效。", "Обнаруживает DNS-флуд, DNS-туннели (энтропийный анализ), DGA-домены и отсекает TLD .onion/.bit/.bazar. По умолчанию ВЫКЛ — включите в Настройках. Ограничение частоты DNS работает даже при выключенном IDS.");
                                     }
@@ -313,7 +311,7 @@ export component SecurityTab inherits Rectangle {
                             clicked => { root.refresh-devices(); }
                         }
                         if root.lan-subview-mode == 1 : Button {
-                            text: I18n.t("🗑️ Xóa toàn bộ cảnh báo", "🗑️ Clear All Incidents", "🗑️ 清空所有警报");
+                            text: I18n.t("🗑 Xóa toàn bộ cảnh báo", "🗑 Clear All Incidents", "🗑 清空所有警报");
                             clicked => { root.clear-security-incidents(); }
                         }
                         if root.lan-subview-mode == 1 : Button {
@@ -411,7 +409,6 @@ export component SecurityTab inherits Rectangle {
                                 padding-left: 14px;
                                 padding-right: 14px;
                                 spacing: 14px;
-                                alignment: start;
 
                                 VerticalLayout {
                                     alignment: center;

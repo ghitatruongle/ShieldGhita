@@ -37,17 +37,12 @@ pub fn ensure_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| format!("csprng: {e}"))?;
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(&path, &token).map_err(|e| format!("write token: {e}"))?;
-    let _ = crate::modules::system::dns_manager::silent_command("icacls")
-        .args([
-            path.to_string_lossy().as_ref(),
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-5-18:F",
-            "/grant:r",
-            "*S-1-5-32-544:F",
-        ])
-        .output();
+    crate::modules::system::win32_acl::write_file_with_sddl(
+        &path,
+        token.as_bytes(),
+        crate::modules::system::win32_acl::SDDL_SYSTEM_ADMIN_ONLY,
+    )
+    .map_err(|e| format!("write token: {e}"))?;
     Ok(token)
 }
 
@@ -361,6 +356,50 @@ async fn dispatch(state: &Arc<AppState>, request: CoreRequest) -> CoreResponse {
             do_rescan(state).await;
             CoreResponse::Ok
         }
+        CoreRequest::SuspendProcess { pid } => {
+            if let Err(e) = crate::modules::rammap::check_live_pid_critical(pid) {
+                CoreResponse::Err { code: e }
+            } else {
+                string_result_to_response(
+                    crate::app::ui_bridge::handlers::hw_map::suspend_process_pid(pid),
+                )
+            }
+        }
+        CoreRequest::TerminateProcess { pid } => {
+            if let Err(e) = crate::modules::rammap::check_live_pid_critical(pid) {
+                CoreResponse::Err { code: e }
+            } else {
+                string_result_to_response(crate::modules::rammap::terminate_process_by_pid(pid))
+            }
+        }
+        CoreRequest::IsolateProcessNet { pid } => {
+            match crate::modules::rammap::check_live_pid_critical(pid) {
+                Err(e) => CoreResponse::Err { code: e },
+                Ok(Some((_, exe))) if !exe.is_empty() => {
+                    string_result_to_response(state.wfp_blocker.isolate_app_path(&exe))
+                }
+                _ => CoreResponse::Err {
+                    code: "exe_path_unavailable".into(),
+                },
+            }
+        }
+        CoreRequest::UnisolateProcessNet { pid } => {
+            match crate::modules::rammap::check_live_pid_critical(pid) {
+                Err(e) => CoreResponse::Err { code: e },
+                Ok(Some((_, exe))) if !exe.is_empty() => {
+                    string_result_to_response(state.wfp_blocker.unisolate_app_path(&exe))
+                }
+                _ => CoreResponse::Err {
+                    code: "exe_path_unavailable".into(),
+                },
+            }
+        }
+        CoreRequest::HardeningFix { fix_id } => {
+            string_result_to_response(crate::modules::hardening_fix::apply_fix(&fix_id).map(|_| ()))
+        }
+        CoreRequest::HardeningRollback { fix_id } => string_result_to_response(
+            crate::modules::hardening_fix::rollback_fix(&fix_id).map(|_| ()),
+        ),
         CoreRequest::Attack {
             ip,
             message,
@@ -450,6 +489,13 @@ fn do_cancel_attack(state: &AppState, ip: &str) -> Result<(), &'static str> {
 #[cfg(not(feature = "admin"))]
 fn do_cancel_attack(_state: &AppState, _ip: &str) -> Result<(), &'static str> {
     Err("not_available")
+}
+
+fn string_result_to_response(result: Result<(), String>) -> CoreResponse {
+    match result {
+        Ok(()) => CoreResponse::Ok,
+        Err(code) => CoreResponse::Err { code },
+    }
 }
 
 fn result_to_response(result: Result<(), &'static str>) -> CoreResponse {

@@ -204,25 +204,6 @@ pub fn setup_ui_bridge(
             crate::modules::service::remote_mode()
         );
     }
-    #[cfg(not(feature = "admin"))]
-    {
-        ui.on_trigger_proximity_scan(|| {});
-        ui.on_refresh_admin_data(|| {});
-        ui.on_launch_attack(|_, _, _, _, _| {});
-        ui.on_cancel_attack(|_| {});
-        ui.on_scan_cameras(|| {});
-        ui.on_open_camera_stream(|_| {});
-        ui.on_copy_camera_url(|_| {});
-        ui.on_start_camera_live_stream(|_, _, _| {});
-        ui.on_stop_camera_live_stream(|| {});
-        ui.on_audit_camera_security(|_| {});
-        ui.on_camera_unlock_advanced(|_| {});
-        ui.on_save_camera_credential(|_, _, _| {});
-        ui.on_save_camera_snapshot(|_| {});
-        ui.on_send_camera_ptz(|_| {});
-        // Track 3/4: harden_* and vault_* callbacks are registered for real in
-        // handlers::{hardening,vault} for every edition now — no stubs needed.
-    }
 
     if !cfg.onboarding_done {
         ui.set_show_onboarding(true);

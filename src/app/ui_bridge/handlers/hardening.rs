@@ -85,6 +85,7 @@ pub(super) fn register(ui: &crate::AppWindow, state: &Arc<AppState>) {
                 .unwrap_or_else(|_| crate::modules::security::vulnscan::VulnFinding {
                     check_id: "SELF_HASH_ERROR".into(),
                     severity: "MEDIUM".into(),
+                    severity_enum: Some(crate::modules::security::vulnscan::Severity::Medium),
                     title: "self-hash task failed".into(),
                     detail: String::new(),
                     recommendation: String::new(),
@@ -157,12 +158,20 @@ fn render_harden_findings(
 ) {
     let items: Vec<crate::PentestFindingItem> = findings
         .into_iter()
-        .map(|f| crate::PentestFindingItem {
-            target: f.check_id.into(),
-            category: f.severity.clone().into(),
-            severity: f.severity.into(),
-            detail: f.title.into(),
-            recommendation: format!("{} {}", f.detail, f.recommendation).into(),
+        .map(|f| {
+            let code = f
+                .severity_enum
+                .unwrap_or_else(|| {
+                    crate::modules::security::vulnscan::Severity::from_code(&f.severity)
+                })
+                .as_code();
+            crate::PentestFindingItem {
+                target: f.check_id.into(),
+                category: code.into(),
+                severity: code.into(),
+                detail: f.title.into(),
+                recommendation: format!("{} {}", f.detail, f.recommendation).into(),
+            }
         })
         .collect();
     ui_inst.set_harden_findings(slint::ModelRc::new(slint::VecModel::from(items)));

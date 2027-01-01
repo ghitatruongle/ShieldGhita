@@ -194,6 +194,7 @@ export component RamMapTab inherits Rectangle {
             text: I18n.t4("⚠ Windows không cung cấp chi tiết trang nhớ — các dòng Standby/Modified/Free chỉ là số 0, chưa đáng tin.", "⚠ Page-list details unavailable from Windows — Standby/Modified/Free rows show 0 and are not reliable.", "⚠ 无法获取页面明细 — 待机/修改/空闲行显示为 0，不可靠。", "⚠ Windows не предоставляет детали страниц — строки Standby/Modified/Free недостоверны.");
             font-size: 10px;
             color: Theme.warning;
+            wrap: word-wrap;
         }
 
         HorizontalLayout {
@@ -235,12 +236,15 @@ export component RamMapTab inherits Rectangle {
 
         HorizontalLayout {
             spacing: 8px;
-            alignment: center;
 
-            CheckBox {
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                CheckBox {
                 checked: root.auto-clean;
                 text: I18n.t4("Tự động dọn RAM khi trống <", "Auto-clean when free <", "空闲内存低于时自动清理 <", "Автоочистка RAM если свободно <");
                 toggled => { root.toggle-auto-clean(!root.auto-clean); }
+            }
             }
 
             Button {
@@ -313,7 +317,6 @@ export component RamMapTab inherits Rectangle {
 
         HorizontalLayout {
             spacing: 12px;
-            alignment: center;
             Text {
                 text: I18n.t4("📋 DANH SÁCH TIẾN TRÌNH & DỌN NHANH (TASK MANAGER)", "📋 PROCESSES & 1-CLICK TASK TERMINATION", "📋 运行进程管理与快捷结束任务", "📋 ДИСПЕТЧЕР ПРОЦЕССОВ И БЫСТРОЕ ЗАВЕРШЕНИЕ");
                 font-size: 12px;

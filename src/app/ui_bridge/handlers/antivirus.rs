@@ -220,10 +220,10 @@ pub(super) fn register(ui: &crate::AppWindow, state: &Arc<AppState>) {
             if let Some(u) = ui_av.upgrade() {
                 u.set_av_status(
                     crate::modules::i18n::tr4(
-                        "ℹ️ Chưa cấu hình nguồn chữ ký (av_signature_url trong config.toml) — đang dùng chữ ký tích hợp.",
-                        "ℹ️ No signature source configured (av_signature_url in config.toml) — built-in signatures in use.",
-                        "ℹ️ 未配置特征源（config.toml 中 av_signature_url）— 正在使用内置特征。",
-                        "ℹ️ Источник сигнатур не настроен (av_signature_url в config.toml) — используются встроенные сигнатуры.",
+                        "ℹ Chưa cấu hình nguồn chữ ký (av_signature_url trong config.toml) — đang dùng chữ ký tích hợp.",
+                        "ℹ No signature source configured (av_signature_url in config.toml) — built-in signatures in use.",
+                        "ℹ 未配置特征源（config.toml 中 av_signature_url）— 正在使用内置特征。",
+                        "ℹ Источник сигнатур не настроен (av_signature_url в config.toml) — используются встроенные сигнатуры.",
                     )
                     .into(),
                 );
@@ -231,8 +231,8 @@ pub(super) fn register(ui: &crate::AppWindow, state: &Arc<AppState>) {
             return;
         };
         let ui_weak = ui_av.clone();
+        let client = s_av.http_client.clone();
         s_av.runtime.spawn(async move {
-            let client = reqwest::Client::new();
             let result =
                 crate::modules::security::signatures::update_from_url(&client, url.trim()).await;
             let _ = slint::invoke_from_event_loop(move || {
@@ -333,23 +333,27 @@ pub(super) fn register(ui: &crate::AppWindow, state: &Arc<AppState>) {
 
     let ui_vu = ui.as_weak();
     ui.on_vuln_export_report(move || {
-        let findings: Vec<crate::modules::security::vulnscan::VulnFinding> =
-            if let Some(u) = ui_vu.upgrade() {
-                use slint::Model as _;
-                let model = u.get_vuln_findings();
-                (0..model.row_count())
-                    .filter_map(|index| model.row_data(index))
-                    .map(|item| crate::modules::security::vulnscan::VulnFinding {
-                        check_id: "UI".to_string(),
-                        severity: item.severity.to_string(),
-                        title: item.title.to_string(),
-                        detail: item.detail.to_string(),
-                        recommendation: item.recommendation.to_string(),
-                    })
-                    .collect()
-            } else {
-                return;
-            };
+        let findings: Vec<crate::modules::security::vulnscan::VulnFinding> = if let Some(u) =
+            ui_vu.upgrade()
+        {
+            use slint::Model as _;
+            let model = u.get_vuln_findings();
+            (0..model.row_count())
+                .filter_map(|index| model.row_data(index))
+                .map(|item| crate::modules::security::vulnscan::VulnFinding {
+                    check_id: "UI".to_string(),
+                    severity: item.severity.to_string(),
+                    severity_enum: Some(crate::modules::security::vulnscan::Severity::from_code(
+                        item.severity.as_str(),
+                    )),
+                    title: item.title.to_string(),
+                    detail: item.detail.to_string(),
+                    recommendation: item.recommendation.to_string(),
+                })
+                .collect()
+        } else {
+            return;
+        };
         if findings.is_empty() {
             return;
         }
@@ -445,11 +449,19 @@ fn render_vuln_findings(
     let count = findings.len();
     let items: Vec<crate::VulnFindingItem> = findings
         .into_iter()
-        .map(|f| crate::VulnFindingItem {
-            severity: f.severity.into(),
-            title: f.title.into(),
-            detail: f.detail.into(),
-            recommendation: f.recommendation.into(),
+        .map(|f| {
+            let code = f
+                .severity_enum
+                .unwrap_or_else(|| {
+                    crate::modules::security::vulnscan::Severity::from_code(&f.severity)
+                })
+                .as_code();
+            crate::VulnFindingItem {
+                severity: code.into(),
+                title: f.title.into(),
+                detail: f.detail.into(),
+                recommendation: f.recommendation.into(),
+            }
         })
         .collect();
     ui_inst.set_vuln_findings(slint::ModelRc::new(slint::VecModel::from(items)));

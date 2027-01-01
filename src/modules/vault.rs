@@ -6,9 +6,15 @@ use argon2::Params;
 use argon2::Version;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use zeroize::Zeroize;
 
 const MAGIC: &[u8; 6] = b"SGVLT1";
+const MAGIC_V2: &[u8; 6] = b"SGVLT2";
+const CHUNK_SIZE_V2: usize = 64 * 1024;
+const BASE_NONCE_LEN: usize = 8;
+const TAG_LEN: usize = 16;
 const FORMAT_WITH_NAME: u8 = 2;
 const FORMAT_LEGACY: u8 = 1;
 const NAME_LEN_BYTES: usize = 2;
@@ -36,6 +42,22 @@ pub struct VaultOutcome {
     pub input: PathBuf,
     pub output: PathBuf,
     pub bytes: u64,
+}
+
+fn vault_chunk_nonce(base: &[u8; BASE_NONCE_LEN], idx: u32) -> [u8; NONCE_LEN] {
+    let mut n = [0u8; NONCE_LEN];
+    n[..BASE_NONCE_LEN].copy_from_slice(base);
+    n[BASE_NONCE_LEN..].copy_from_slice(&idx.to_le_bytes());
+    n
+}
+
+fn vault_chunk_aad(name: &str, idx: u32, is_last: bool) -> Vec<u8> {
+    let nb = name.as_bytes();
+    let mut out = Vec::with_capacity(nb.len() + 5);
+    out.extend_from_slice(nb);
+    out.extend_from_slice(&idx.to_le_bytes());
+    out.push(u8::from(is_last));
+    out
 }
 
 pub fn encrypt_file(src: &Path, password: &str) -> Result<VaultOutcome, String> {
@@ -67,52 +89,101 @@ pub fn encrypt_file(src: &Path, password: &str) -> Result<VaultOutcome, String> 
         )
         .to_string());
     }
-    let plaintext = fs::read(src).map_err(|e| format!("read: {e}"))?;
     let file_name = src
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+    let name_bytes = file_name.as_bytes();
+    let name_len = u16::try_from(name_bytes.len()).map_err(|_| "file name too long".to_string())?;
     let mut salt = [0u8; SALT_LEN];
-    let mut nonce = [0u8; NONCE_LEN];
+    let mut base_nonce = [0u8; BASE_NONCE_LEN];
     getrandom::fill(&mut salt).map_err(|e| format!("salt: {e}"))?;
-    getrandom::fill(&mut nonce).map_err(|e| format!("nonce: {e}"))?;
-    let key = derive_key(password, &salt)?;
+    getrandom::fill(&mut base_nonce).map_err(|e| format!("nonce: {e}"))?;
+    let mut key = derive_key(password, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("cipher: {e}"))?;
-    let ciphertext = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext.as_slice(),
-                aad: file_name.as_bytes(),
-            },
-        )
-        .map_err(|_| "encrypt failed".to_string())?;
+    key.zeroize();
 
     let mut dest = src.to_path_buf();
     let mut new_name = file_name.clone();
     new_name.push('.');
     new_name.push_str(VAULT_EXTENSION);
     dest.set_file_name(new_name);
+    let tmp_dest = dest.with_extension("sgvault.tmp");
 
-    let mut blob = Vec::with_capacity(
-        MAGIC.len()
-            + 1
-            + NAME_LEN_BYTES
-            + file_name.len()
-            + SALT_LEN
-            + NONCE_LEN
-            + ciphertext.len(),
-    );
-    blob.extend_from_slice(MAGIC);
-    blob.push(FORMAT_WITH_NAME);
-    let name_bytes = file_name.as_bytes();
-    let name_len = u16::try_from(name_bytes.len()).map_err(|_| "file name too long".to_string())?;
-    blob.extend_from_slice(&name_len.to_le_bytes());
-    blob.extend_from_slice(name_bytes);
-    blob.extend_from_slice(&salt);
-    blob.extend_from_slice(&nonce);
-    blob.extend_from_slice(&ciphertext);
-    fs::write(&dest, &blob).map_err(|e| format!("write: {e}"))?;
+    let write_res = (|| -> Result<(), String> {
+        let mut input = fs::File::open(src).map_err(|e| format!("read: {e}"))?;
+        let mut out = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp_dest)
+            .map_err(|e| format!("write: {e}"))?;
+        out.write_all(MAGIC_V2).map_err(|e| e.to_string())?;
+        out.write_all(&name_len.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        out.write_all(name_bytes).map_err(|e| e.to_string())?;
+        out.write_all(&salt).map_err(|e| e.to_string())?;
+        out.write_all(&base_nonce).map_err(|e| e.to_string())?;
+        out.write_all(&(CHUNK_SIZE_V2 as u32).to_le_bytes())
+            .map_err(|e| e.to_string())?;
+
+        let mut remaining = meta.len();
+        let mut buf = vec![0u8; CHUNK_SIZE_V2];
+        let mut idx = 0u32;
+        if remaining == 0 {
+            let n = vault_chunk_nonce(&base_nonce, 0);
+            let aad = vault_chunk_aad(&file_name, 0, true);
+            let ct = cipher
+                .encrypt(
+                    Nonce::from_slice(&n),
+                    Payload {
+                        msg: &[],
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| "encrypt failed".to_string())?;
+            out.write_all(&(ct.len() as u32).to_le_bytes())
+                .map_err(|e| e.to_string())?;
+            out.write_all(&[1u8]).map_err(|e| e.to_string())?;
+            out.write_all(&ct).map_err(|e| e.to_string())?;
+        } else {
+            while remaining > 0 {
+                let want = remaining.min(buf.len() as u64) as usize;
+                input
+                    .read_exact(&mut buf[..want])
+                    .map_err(|e| format!("read: {e}"))?;
+                remaining -= want as u64;
+                let is_last = remaining == 0;
+                let n = vault_chunk_nonce(&base_nonce, idx);
+                let aad = vault_chunk_aad(&file_name, idx, is_last);
+                let ct = cipher
+                    .encrypt(
+                        Nonce::from_slice(&n),
+                        Payload {
+                            msg: &buf[..want],
+                            aad: &aad,
+                        },
+                    )
+                    .map_err(|_| "encrypt failed".to_string())?;
+                out.write_all(&(ct.len() as u32).to_le_bytes())
+                    .map_err(|e| e.to_string())?;
+                out.write_all(&[u8::from(is_last)])
+                    .map_err(|e| e.to_string())?;
+                out.write_all(&ct).map_err(|e| e.to_string())?;
+                idx = idx.checked_add(1).ok_or("too many chunks")?;
+            }
+        }
+        buf.zeroize();
+        out.sync_all().map_err(|e| e.to_string())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_dest);
+        return Err(e);
+    }
+    if let Err(e) = crate::modules::paths::replace_file_atomic(&tmp_dest, &dest) {
+        let _ = fs::remove_file(&tmp_dest);
+        return Err(e);
+    }
     crate::modules::security::file_quarantine::secure_delete(src)?;
     Ok(VaultOutcome {
         input: src.to_path_buf(),
@@ -121,7 +192,147 @@ pub fn encrypt_file(src: &Path, password: &str) -> Result<VaultOutcome, String> 
     })
 }
 
+fn decrypt_sgvlt2(src: &Path, password: &str) -> Result<VaultOutcome, String> {
+    let mut input = fs::File::open(src).map_err(|e| format!("read: {e}"))?;
+    let mut magic = [0u8; 6];
+    input
+        .read_exact(&mut magic)
+        .map_err(|_| "corrupt vault header".to_string())?;
+    if &magic != MAGIC_V2 {
+        return Err("invalid vault v2 magic".to_string());
+    }
+    let mut u16_buf = [0u8; 2];
+    input
+        .read_exact(&mut u16_buf)
+        .map_err(|_| "corrupt vault header (name len)".to_string())?;
+    let name_len = u16::from_le_bytes(u16_buf) as usize;
+    if name_len == 0 || name_len > 1024 {
+        return Err("corrupt vault header (name len)".to_string());
+    }
+    let mut name_buf = vec![0u8; name_len];
+    input
+        .read_exact(&mut name_buf)
+        .map_err(|_| "corrupt vault header (name)".to_string())?;
+    let stored_name = String::from_utf8(name_buf).map_err(|_| "invalid vault name".to_string())?;
+    let mut salt = [0u8; SALT_LEN];
+    let mut base_nonce = [0u8; BASE_NONCE_LEN];
+    input
+        .read_exact(&mut salt)
+        .map_err(|_| "corrupt salt".to_string())?;
+    input
+        .read_exact(&mut base_nonce)
+        .map_err(|_| "corrupt nonce".to_string())?;
+    let mut u32_buf = [0u8; 4];
+    input
+        .read_exact(&mut u32_buf)
+        .map_err(|_| "corrupt chunk size".to_string())?;
+    let chunk_size = u32::from_le_bytes(u32_buf) as usize;
+    if chunk_size == 0 || chunk_size > 16 * 1024 * 1024 {
+        return Err("invalid chunk size".to_string());
+    }
+    let mut key = derive_key(password, &salt)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("cipher: {e}"))?;
+    key.zeroize();
+
+    let safe = safe_file_name(&stored_name);
+    let original_name = if safe.is_empty() {
+        "unlocked_file".to_string()
+    } else {
+        safe
+    };
+    let parent = src.parent().unwrap_or(Path::new("."));
+    let mut dest = parent.join(&original_name);
+    if dest.exists() {
+        dest = parent.join(format!(
+            "unlocked_{}_{}",
+            chrono::Local::now().format("%Y%m%d_%H%M%S"),
+            original_name
+        ));
+    }
+    let tmp_dest = dest.with_extension("sgvlt.tmp");
+    let mut total_written = 0u64;
+    let dec_res = (|| -> Result<(), String> {
+        let mut out = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp_dest)
+            .map_err(|e| format!("write: {e}"))?;
+        let mut idx = 0u32;
+        let mut saw_last = false;
+        let max_ct = chunk_size + TAG_LEN;
+        loop {
+            match input.read_exact(&mut u32_buf) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(format!("read chunk len: {e}")),
+            }
+            if saw_last {
+                return Err("trailing bytes after final chunk".to_string());
+            }
+            let ct_len = u32::from_le_bytes(u32_buf) as usize;
+            if ct_len < TAG_LEN || ct_len > max_ct {
+                return Err("invalid chunk length".to_string());
+            }
+            let mut flag = [0u8; 1];
+            input
+                .read_exact(&mut flag)
+                .map_err(|_| "truncated chunk flag".to_string())?;
+            let is_last = match flag[0] {
+                0 => false,
+                1 => true,
+                _ => return Err("invalid chunk flag".to_string()),
+            };
+            let mut ct = vec![0u8; ct_len];
+            input
+                .read_exact(&mut ct)
+                .map_err(|_| "truncated ciphertext".to_string())?;
+            let n = vault_chunk_nonce(&base_nonce, idx);
+            let aad = vault_chunk_aad(&stored_name, idx, is_last);
+            let mut pt = cipher
+                .decrypt(
+                    Nonce::from_slice(&n),
+                    Payload {
+                        msg: &ct,
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| "Wrong password or file corrupted".to_string())?;
+            out.write_all(&pt).map_err(|e| e.to_string())?;
+            total_written += pt.len() as u64;
+            pt.zeroize();
+            if is_last {
+                saw_last = true;
+            }
+            idx = idx.checked_add(1).ok_or("too many chunks")?;
+        }
+        if !saw_last {
+            return Err("truncated vault blob".to_string());
+        }
+        out.sync_all().map_err(|e| e.to_string())
+    })();
+    if let Err(e) = dec_res {
+        let _ = fs::remove_file(&tmp_dest);
+        return Err(e);
+    }
+    if let Err(e) = crate::modules::paths::replace_file_atomic(&tmp_dest, &dest) {
+        let _ = fs::remove_file(&tmp_dest);
+        return Err(e);
+    }
+    Ok(VaultOutcome {
+        input: src.to_path_buf(),
+        output: dest,
+        bytes: total_written,
+    })
+}
+
 pub fn decrypt_file(src: &Path, password: &str) -> Result<VaultOutcome, String> {
+    if let Ok(mut f) = fs::File::open(src) {
+        let mut head = [0u8; 6];
+        if f.read_exact(&mut head).is_ok() && &head == MAGIC_V2 {
+            return decrypt_sgvlt2(src, password);
+        }
+    }
     if let Ok(meta) = fs::metadata(src) {
         if meta.len() > MAX_VAULT_BYTES + 4096 {
             return Err("vault blob exceeds the size limit".to_string());
@@ -248,8 +459,9 @@ fn safe_file_name(raw: &str) -> String {
     }
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, skipped: &mut usize) {
     if depth > 6 {
+        *skipped = skipped.saturating_add(1);
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -258,7 +470,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_files(&path, out, depth + 1);
+            collect_files(&path, out, depth + 1, skipped);
         } else {
             out.push(path);
         }
@@ -268,6 +480,8 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 pub struct FolderOutcome {
     pub processed: usize,
     pub failed: usize,
+    #[allow(dead_code)]
+    pub skipped_depth_limit: usize,
 }
 
 pub fn encrypt_folder(dir: &Path, password: &str) -> Result<FolderOutcome, String> {
@@ -281,7 +495,8 @@ pub fn encrypt_folder(dir: &Path, password: &str) -> Result<FolderOutcome, Strin
         .to_string());
     }
     let mut files = Vec::new();
-    collect_files(dir, &mut files, 0);
+    let mut skipped_depth_limit = 0usize;
+    collect_files(dir, &mut files, 0, &mut skipped_depth_limit);
     let files: Vec<PathBuf> = files
         .into_iter()
         .filter(|p| p.extension().map(|e| e != VAULT_EXTENSION).unwrap_or(true))
@@ -294,7 +509,11 @@ pub fn encrypt_folder(dir: &Path, password: &str) -> Result<FolderOutcome, Strin
             Err(_) => failed += 1,
         }
     }
-    Ok(FolderOutcome { processed, failed })
+    Ok(FolderOutcome {
+        processed,
+        failed,
+        skipped_depth_limit,
+    })
 }
 
 pub fn decrypt_folder(dir: &Path, password: &str) -> Result<FolderOutcome, String> {
@@ -308,7 +527,8 @@ pub fn decrypt_folder(dir: &Path, password: &str) -> Result<FolderOutcome, Strin
         .to_string());
     }
     let mut files = Vec::new();
-    collect_files(dir, &mut files, 0);
+    let mut skipped_depth_limit = 0usize;
+    collect_files(dir, &mut files, 0, &mut skipped_depth_limit);
     let files: Vec<PathBuf> = files
         .into_iter()
         .filter(|p| p.extension().map(|e| e == VAULT_EXTENSION).unwrap_or(false))
@@ -321,7 +541,11 @@ pub fn decrypt_folder(dir: &Path, password: &str) -> Result<FolderOutcome, Strin
             Err(_) => failed += 1,
         }
     }
-    Ok(FolderOutcome { processed, failed })
+    Ok(FolderOutcome {
+        processed,
+        failed,
+        skipped_depth_limit,
+    })
 }
 
 pub fn generate_password(length: usize, include_symbols: bool) -> Result<String, String> {
@@ -575,11 +799,26 @@ mod tests {
         fs::write(&src, b"x").unwrap();
         let sealed = encrypt_file(&src, "fmt-pass").unwrap();
         let blob = fs::read(&sealed.output).unwrap();
-        assert_eq!(&blob[..MAGIC.len()], MAGIC);
-        assert_eq!(blob[MAGIC.len()], FORMAT_WITH_NAME);
-        let name_len = u16::from_le_bytes([blob[MAGIC.len() + 1], blob[MAGIC.len() + 2]]) as usize;
-        let name = std::str::from_utf8(&blob[MAGIC.len() + 3..MAGIC.len() + 3 + name_len]).unwrap();
+        assert_eq!(&blob[..MAGIC_V2.len()], MAGIC_V2);
+        let name_len =
+            u16::from_le_bytes([blob[MAGIC_V2.len()], blob[MAGIC_V2.len() + 1]]) as usize;
+        let name =
+            std::str::from_utf8(&blob[MAGIC_V2.len() + 2..MAGIC_V2.len() + 2 + name_len]).unwrap();
         assert_eq!(name, "named.bin");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sgvlt2_truncation_rejected() {
+        let dir = temp_dir();
+        let src = dir.join("trunc.bin");
+        fs::write(&src, vec![0xABu8; CHUNK_SIZE_V2 + 123]).unwrap();
+        let sealed = encrypt_file(&src, "trunc-pass").unwrap();
+        let blob = fs::read(&sealed.output).unwrap();
+        let truncated = &blob[..blob.len() / 2];
+        let trunc_path = dir.join("trunc_copy.sgvault");
+        fs::write(&trunc_path, truncated).unwrap();
+        assert!(decrypt_file(&trunc_path, "trunc-pass").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

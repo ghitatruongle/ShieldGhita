@@ -1,6 +1,7 @@
 pub mod connections;
 pub mod diagnostics;
 pub mod discovery;
+pub mod lan_fusion;
 pub mod lan_scanner;
 pub mod oui_db;
 pub mod port_scanner;
@@ -13,8 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
-use sysinfo::{Networks, System};
+use std::sync::{Arc, RwLock};
 use tracing::{info, warn};
 
 use crate::modules::stats::BlockStats;
@@ -43,9 +43,6 @@ pub struct NetworkMonitor {
     pub logs_version: Arc<AtomicU64>,
     max_logs: usize,
     log_file_path: PathBuf,
-    system_info: Arc<RwLock<System>>,
-    networks: Arc<RwLock<Networks>>,
-    last_traffic_sample: Mutex<(std::time::Instant, u64)>,
     pub connection_tracker: Arc<ConnectionTracker>,
     pub lan_scanner: Arc<LanScanner>,
     pub security_engine: Arc<crate::modules::security::SecurityEngine>,
@@ -59,26 +56,12 @@ impl NetworkMonitor {
         let _ = fs::create_dir_all(&log_dir);
         let log_file_path = log_dir.join("dns_log.json");
 
-        // Startup optimization (beta3 Track D): sysinfo's first refresh_cpu()
-        // only establishes a baseline (returns 0) and the 1s poller refreshes
-        // CPU/mem/networks anyway — doing it here cost ~300ms of process
-        // enumeration for nothing.
-        let sys = System::new_with_specifics(
-            sysinfo::RefreshKind::new()
-                .with_cpu(sysinfo::CpuRefreshKind::everything())
-                .with_memory(sysinfo::MemoryRefreshKind::everything()),
-        );
-        let nets = Networks::new_with_refreshed_list();
-
         let monitor = Self {
             logs: Arc::new(RwLock::new(VecDeque::new())),
             filtered_cache: Arc::new(RwLock::new(None)),
             logs_version: Arc::new(AtomicU64::new(1)),
             max_logs,
             log_file_path,
-            system_info: Arc::new(RwLock::new(sys)),
-            networks: Arc::new(RwLock::new(nets)),
-            last_traffic_sample: Mutex::new((std::time::Instant::now(), 0)),
             connection_tracker: Arc::new(ConnectionTracker::new(sec_engine.clone())),
             lan_scanner: Arc::new(LanScanner::new()),
             security_engine: sec_engine,
@@ -320,60 +303,12 @@ impl NetworkMonitor {
     }
 
     pub fn get_system_metrics(&self) -> (f32, f32) {
-        if let Ok(mut sys) = self.system_info.write() {
-            sys.refresh_cpu();
-            sys.refresh_memory();
-            let cpu = sys.global_cpu_info().cpu_usage();
-            let used_mem = sys.used_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
-            (cpu, used_mem as f32)
-        } else {
-            (0.0, 0.0)
-        }
+        crate::modules::telemetry::global_hub().system_metrics()
     }
 
     pub fn get_live_traffic_rate(&self) -> String {
-        if let Ok(mut nets) = self.networks.write() {
-            nets.refresh();
-            let mut total = 0u64;
-            for (interface_name, data) in nets.iter() {
-                let name = interface_name.to_lowercase();
-                if !name.contains("loopback") && !name.contains("pseudo") {
-                    total += data.total_received() + data.total_transmitted();
-                }
-            }
-
-            if let Ok(mut sample) = self.last_traffic_sample.lock() {
-                let (last_instant, last_total) = *sample;
-                if last_total == 0 {
-                    *sample = (std::time::Instant::now(), total);
-                    return "0 KB/s".to_string();
-                }
-                let elapsed = last_instant.elapsed().as_secs_f64();
-                if elapsed < 0.1 {
-                    return "0 KB/s".to_string();
-                }
-                let bytes_per_sec = if total >= last_total {
-                    (total - last_total) as f64 / elapsed
-                } else {
-                    0.0
-                };
-                *sample = (std::time::Instant::now(), total);
-
-                if bytes_per_sec > 1024.0 * 1024.0 {
-                    format!("{:.1} MB/s", bytes_per_sec / (1024.0 * 1024.0))
-                } else if bytes_per_sec > 1024.0 {
-                    format!("{:.0} KB/s", bytes_per_sec / 1024.0)
-                } else if bytes_per_sec > 0.0 {
-                    format!("{:.0} B/s", bytes_per_sec)
-                } else {
-                    "0 KB/s".to_string()
-                }
-            } else {
-                "0 KB/s".to_string()
-            }
-        } else {
-            "0 KB/s".to_string()
-        }
+        let (_, _, _, rate) = crate::modules::telemetry::global_hub().refresh_networks();
+        rate
     }
 
     #[allow(clippy::manual_is_multiple_of)]

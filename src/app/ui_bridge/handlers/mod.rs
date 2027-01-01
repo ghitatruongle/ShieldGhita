@@ -170,16 +170,7 @@ pub fn apply_protection(s: &Arc<AppState>, enabled: bool) {
 
 fn copy_text_to_clipboard(text: &str) {
     let payload = text.to_string();
-    std::thread::spawn(move || {
-        let _ = crate::modules::system::dns_manager::silent_command("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Set-Clipboard -Value $env:SG_CLIP",
-            ])
-            .env("SG_CLIP", payload)
-            .output();
-    });
+    let _ = crate::modules::system::win32_acl::write_text_to_clipboard(&payload);
 }
 
 fn reveal_in_explorer(path: &str) {
@@ -373,8 +364,8 @@ pub(super) mod adblock;
 pub(super) mod antivirus;
 pub(super) mod diagnostics;
 pub(super) mod files;
-// Track 3/4: formerly admin-only callback groups, now public edition features.
 pub(super) mod hardening;
+pub mod hw_map;
 pub(super) mod protection;
 pub(super) mod ram;
 pub(super) mod settings;
@@ -392,6 +383,7 @@ pub fn register(ui: &crate::AppWindow, state: &Arc<AppState>) {
     hardening::register(ui, state);
     vault::register(ui, state);
     wireless::register(ui, state);
+    hw_map::register(ui, state);
 }
 #[cfg(test)]
 mod quarantine_tests {
@@ -493,5 +485,23 @@ mod quarantine_tests {
         ui.invoke_toggle_device_quarantine("192.0.2.24".into(), false);
         assert!(!engine.is_quarantined("192.0.2.24"));
         assert!(!ui.get_devices().row_data(0).unwrap().is_quarantined);
+    }
+
+    #[test]
+    fn nav_domains_switch_cleanly_at_min_size() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = crate::AppWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(980.0, 640.0));
+        let tabs = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+        for tab in tabs {
+            ui.set_active_tab(tab);
+            assert_eq!(ui.get_active_tab(), tab);
+        }
+        #[cfg(feature = "admin")]
+        {
+            ui.set_is_admin_edition(true);
+            ui.set_active_tab(5);
+            assert_eq!(ui.get_active_tab(), 5);
+        }
     }
 }

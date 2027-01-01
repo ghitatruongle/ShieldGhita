@@ -1,0 +1,193 @@
+import { Button, ScrollView } from "std-widgets.slint";
+import { GpuAdapterItem, GpuProcessItem, I18n, Theme } from "common.slint";
+
+export component GpuMapTab inherits Rectangle {
+    in-out property <bool> nvml-available: false;
+    in-out property <int> top-anomaly-score: 0;
+    in-out property <[GpuAdapterItem]> adapters;
+    in-out property <[GpuProcessItem]> processes;
+    in-out property <string> status-text: "";
+    callback refresh-now();
+    callback request-process-action(int, string, string, string);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: I18n.t4("🎮 Bản đồ GPU & Phát hiện Compute ẩn", "🎮 GPU Map & Hidden Compute Detection", "🎮 GPU 图谱与隐蔽计算检测", "🎮 Карта GPU и скрытые вычисления");
+                font-size: 16px;
+                font-weight: 800;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Rectangle {
+                    height: 22px;
+                    border-radius: 11px;
+                    background: root.nvml-available ? Theme.ok-bg : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: root.nvml-available ? Theme.success-solid : Theme.border;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        alignment: center;
+                        Text {
+                            text: root.nvml-available ? "NVML OK" : "DXGI + PDH";
+                            font-size: 9px;
+                            font-weight: 700;
+                            color: root.nvml-available ? Theme.mint : Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.status-text != "" : Text {
+                text: root.status-text;
+                font-size: 11px;
+                color: Theme.accent;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Button {
+                    text: I18n.t4("🔄 Làm mới", "🔄 Refresh", "🔄 刷新", "🔄 Обновить");
+                    clicked => { root.refresh-now(); }
+                }
+            }
+        }
+
+        ScrollView {
+            height: 118px;
+            HorizontalLayout {
+                spacing: 10px;
+                for gpu in root.adapters : Rectangle {
+                    width: 280px;
+                    height: 104px;
+                    background: Theme.bg-card;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: gpu.is-discrete ? Theme.accent : Theme.border;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: gpu.description; font-size: 11px; font-weight: 800; color: Theme.text-primary; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                            Text { text: gpu.is-software ? "SW" : (gpu.is-discrete ? "dGPU" : "iGPU"); font-size: 9px; font-weight: 800; color: gpu.is-discrete ? Theme.accent : Theme.text-muted; horizontal-stretch: 0; vertical-alignment: center; }
+                        }
+                        Text { text: "LUID " + gpu.luid-hex + " · " + gpu.vendor-name; font-size: 9px; color: Theme.text-muted; overflow: elide; }
+                        Text {
+                            text: "3D: " + Math.round(gpu.d3d-util-pct) + "% · Compute: " + Math.round(gpu.compute-util-pct) + "%";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: (gpu.compute-util-pct >= 25 || gpu.d3d-util-pct >= 60) ? Theme.warning : Theme.mint;
+                        }
+                        Text {
+                            text: "VRAM: " + Math.round(gpu.vram-used-mb) + " / " + Math.round(gpu.vram-total-mb) + " MB" + (gpu.telemetry-extra != "" ? " · " + gpu.telemetry-extra : "");
+                            font-size: 10px;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: I18n.t4("Tiến trình GPU (Theo dõi cả Compute & Headless 3D trên WDDM)", "GPU Processes (Compute + Headless 3D on WDDM)", "GPU 进程（监控 Compute 与无窗口 3D）", "Процессы GPU (Compute и скрытый 3D)");
+            font-size: 12px;
+            font-weight: 700;
+            color: Theme.text-secondary;
+        }
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 18px;
+            spacing: 8px;
+            height: 20px;
+            Text { text: I18n.t4("TIẾN TRÌNH & GPU", "PROCESS & GPU", "进程与 GPU", "ПРОЦЕСС И GPU"); font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-stretch: 1; vertical-alignment: center; }
+            Text { text: I18n.t4("QUYỀN", "ACCESS", "权限", "ДОСТУП"); width: 92px; font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: I18n.t4("ĐIỂM", "SCORE", "评分", "БАЛЛ"); width: 38px; font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: I18n.t4("THAO TÁC", "ACTIONS", "操作", "ДЕЙСТВИЯ"); width: 224px; font-size: 9px; font-weight: 800; color: Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 4px;
+                padding-right: 8px;
+                padding-bottom: 8px;
+                for proc in root.processes : Rectangle {
+                    height: 52px;
+                    background: proc.anomaly-score >= 60 ? Theme.danger-bg : (proc.anomaly-score >= 35 ? Theme.warn-bg : Theme.bg-card);
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: proc.anomaly-score >= 60 ? Theme.danger-solid : (proc.anomaly-score >= 35 ? Theme.warning-deep : Theme.border);
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: proc.name + " (PID " + proc.pid + ") — " + proc.adapter-name; font-size: 11px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                            Text { text: "3D " + Math.round(proc.eng-3d-pct) + "% · Compute " + Math.round(proc.eng-compute-pct) + "% · VRAM " + Math.round(proc.vram-mb) + "MB" + (proc.is-isolated ? (" · " + I18n.t4("ĐÃ CÔ LẬP MẠNG", "NET ISOLATED", "网络已隔离", "СЕТЬ ИЗОЛИРОВАНА")) : "") + (proc.reasons != "" ? " · " + proc.reasons : ""); font-size: 9px; color: proc.is-isolated ? Theme.warning : Theme.text-muted; overflow: elide; }
+                        }
+                        Text { text: proc.access-label; font-size: 9px; color: Theme.text-secondary; width: 92px; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                        Text { text: proc.anomaly-score + ""; width: 38px; font-size: 11px; font-weight: 800; color: proc.anomaly-score >= 60 ? Theme.danger-text : (proc.anomaly-score >= 35 ? Theme.warning : Theme.mint); horizontal-alignment: center; vertical-alignment: center; }
+                        Rectangle {
+                            width: 224px;
+                            horizontal-stretch: 0;
+                            if proc.can-mitigate : HorizontalLayout {
+                                spacing: 4px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Button {
+                                        text: I18n.t4("Tạm dừng", "Suspend", "暂停", "Пауза");
+                                        clicked => { root.request-process-action(proc.pid, "suspend", proc.name, proc.exe-path); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Button {
+                                        text: proc.is-isolated
+                                            ? I18n.t4("Bỏ cô lập", "Unisolate", "解隔", "Снять")
+                                            : I18n.t4("Cô lập", "Isolate", "隔离", "Изолир.");
+                                        clicked => { root.request-process-action(proc.pid, proc.is-isolated ? "unisolate" : "isolate", proc.name, proc.exe-path); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    Button {
+                                        text: I18n.t4("Dừng", "Kill", "结束", "Стоп");
+                                        clicked => { root.request-process-action(proc.pid, "terminate", proc.name, proc.exe-path); }
+                                    }
+                                }
+                            }
+                            if !proc.can-mitigate : Text {
+                                text: I18n.t4("Hệ thống / Bảo vệ", "Protected", "受保护", "Защищён");
+                                font-size: 9px;
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

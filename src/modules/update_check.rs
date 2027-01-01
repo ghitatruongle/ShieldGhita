@@ -109,6 +109,59 @@ pub fn remote_tag_from_json(body: &str) -> Option<String> {
     v.get("tag_name")?.as_str().map(|s| s.to_string())
 }
 
+#[allow(dead_code)]
+pub fn parse_checksums_txt(content: &str, asset_name: &str) -> Option<String> {
+    let needle = asset_name.trim().to_ascii_lowercase();
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(raw_name) = parts.next() else {
+            continue;
+        };
+        let name = raw_name.trim_start_matches('*').to_ascii_lowercase();
+        if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && name == needle {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+pub fn extract_asset_sha256_from_release_json(body: &str, asset_name: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let assets = v.get("assets")?.as_array()?;
+    let needle = asset_name.trim().to_ascii_lowercase();
+    for asset in assets {
+        let name = asset
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or_default();
+        if name.to_ascii_lowercase() != needle {
+            continue;
+        }
+        if let Some(digest) = asset.get("digest").and_then(|d| d.as_str()) {
+            let hex = digest.strip_prefix("sha256:").unwrap_or(digest).trim();
+            if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(hex.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+pub fn verify_bytes_sha256(bytes: &[u8], expected_hex: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let expected = expected_hex.trim();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    actual.eq_ignore_ascii_case(expected)
+}
+
 /// Query the GitHub API for the newest release tag.
 async fn fetch_latest_tag(client: &reqwest::Client) -> Result<String, String> {
     let resp = client
@@ -215,5 +268,20 @@ mod tests {
             None,
             "null tag_name must not become Some"
         );
+    }
+
+    #[test]
+    fn test_checksums_and_asset_sha256_verification() {
+        let txt =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ShieldGhita.exe\n";
+        let h = parse_checksums_txt(txt, "shieldghita.exe").expect("hash parsed");
+        assert!(verify_bytes_sha256(b"", &h));
+        assert!(!verify_bytes_sha256(b"x", &h));
+        let json = r#"{"assets":[{"name":"ShieldGhita.exe","digest":"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]}"#;
+        assert_eq!(
+            extract_asset_sha256_from_release_json(json, "ShieldGhita.exe").as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
+        assert!(extract_asset_sha256_from_release_json(json, "missing.exe").is_none());
     }
 }

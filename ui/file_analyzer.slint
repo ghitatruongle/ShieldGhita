@@ -17,29 +17,32 @@ export component FileFindingRow inherits Rectangle {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 12px;
-        alignment: center;
 
-        Rectangle {
-            width: 72px;
-            height: 24px;
-            border-radius: 6px;
-            background: finding.severity == "CRITICAL" ? Theme.danger-dim :
-                        finding.severity == "HIGH" ? Theme.orange-dim :
-                        finding.severity == "MEDIUM" ? Theme.warn-dim : Theme.blue-dim;
-            border-width: 1px;
-            border-color: finding.severity == "CRITICAL" ? Theme.danger :
-                          finding.severity == "HIGH" ? Theme.orange :
-                          finding.severity == "MEDIUM" ? Theme.warning-deep : Theme.blue-mid;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                width: 96px;
+                height: 24px;
+                border-radius: 6px;
+                background: finding.severity == "CRITICAL" ? Theme.danger-dim :
+                            finding.severity == "HIGH" ? Theme.orange-dim :
+                            finding.severity == "MEDIUM" ? Theme.warn-dim : Theme.blue-dim;
+                border-width: 1px;
+                border-color: finding.severity == "CRITICAL" ? Theme.danger :
+                              finding.severity == "HIGH" ? Theme.orange :
+                              finding.severity == "MEDIUM" ? Theme.warning-deep : Theme.blue-mid;
 
-            Text {
-                text: finding.severity;
-                font-size: 10px;
-                font-weight: 800;
-                color: finding.severity == "CRITICAL" ? Theme.danger-text :
-                       finding.severity == "HIGH" ? Theme.orange-text :
-                       finding.severity == "MEDIUM" ? Theme.amber-soft : Theme.info-text;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                Text {
+                    text: I18n.sev(finding.severity);
+                    font-size: 10px;
+                    font-weight: 800;
+                    color: finding.severity == "CRITICAL" ? Theme.danger-text :
+                           finding.severity == "HIGH" ? Theme.orange-text :
+                           finding.severity == "MEDIUM" ? Theme.amber-soft : Theme.info-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
 
@@ -90,23 +93,26 @@ export component LocationThreatRow inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 10px;
-        alignment: center;
 
-        Rectangle {
-            width: 84px;
-            height: 22px;
-            border-radius: 6px;
-            background: threat.risk-level == "MALICIOUS" ? Theme.danger-dim : Theme.warn-dim;
-            border-width: 1px;
-            border-color: threat.risk-level == "MALICIOUS" ? Theme.danger : Theme.warning-deep;
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Rectangle {
+                width: 84px;
+                height: 22px;
+                border-radius: 6px;
+                background: threat.risk-level == "MALICIOUS" ? Theme.danger-dim : Theme.warn-dim;
+                border-width: 1px;
+                border-color: threat.risk-level == "MALICIOUS" ? Theme.danger : Theme.warning-deep;
 
-            Text {
-                text: threat.risk-level;
-                font-size: 9px;
-                font-weight: 800;
-                color: threat.risk-level == "MALICIOUS" ? Theme.danger-text : Theme.amber-soft;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                Text {
+                    text: threat.risk-level;
+                    font-size: 9px;
+                    font-weight: 800;
+                    color: threat.risk-level == "MALICIOUS" ? Theme.danger-text : Theme.amber-soft;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
 
@@ -193,7 +199,6 @@ export component FileAnalyzerTab inherits Rectangle {
 
         HorizontalLayout {
             spacing: 12px;
-            alignment: center;
 
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -211,19 +216,25 @@ export component FileAnalyzerTab inherits Rectangle {
                     text: I18n.t4("Phân tích tĩnh offline • KHÔNG chạy code • Không gửi tệp ra Internet • Kết luận theo bộ mẫu hiện có, không thay thế antivirus.", "Offline static analysis • Does NOT execute code • Does not upload files • Heuristic against current signatures — not a full antivirus.", "离线静态分析 • 不执行代码 • 不上传文件 • 基于现有特征启发式，不能替代杀毒软件。", "Офлайн-статический анализ • НЕ выполняет код • Не отправляет файлы • Эвристика по текущим сигнатурам — не антивирус.");
                     font-size: 11px;
                     color: Theme.text-secondary;
+                    wrap: word-wrap;
                 }
             }
 
             // Track 5: spinner quay cạnh nút khi đang quét (giữ nguyên chuỗi i18n)
             if root.is-scanning : VerticalLayout {
+                horizontal-stretch: 0;
                 alignment: center;
                 Spinner { size: 13px; glyph-color: Theme.accent; }
             }
 
-            Button {
-                text: root.is-scanning ? I18n.t4("⏳ Đang quét...", "⏳ Scanning...", "⏳ 分析中...", "⏳ Сканирование...") : I18n.t4("📂 Chọn tệp kiểm tra", "📂 Pick file to scan", "📂 选择检查文件", "📂 Выбрать файл для анализа");
-                enabled: !root.is-scanning;
-                clicked => { root.pick-file-and-scan(); }
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                Button {
+                    text: root.is-scanning ? I18n.t4("⏳ Đang quét...", "⏳ Scanning...", "⏳ 分析中...", "⏳ Сканирование...") : I18n.t4("📂 Chọn tệp kiểm tra", "📂 Pick file to scan", "📂 选择检查文件", "📂 Выбрать файл для анализа");
+                    enabled: !root.is-scanning;
+                    clicked => { root.pick-file-and-scan(); }
+                }
             }
 
             if root.result.file-path != "" : Button {
@@ -267,7 +278,7 @@ export component FileAnalyzerTab inherits Rectangle {
                 spacing: 12px;
 
                 Text {
-                    text: "🛡️";
+                    text: "🛡";
                     font-size: 40px;
                     horizontal-alignment: center;
                 }
@@ -320,7 +331,7 @@ export component FileAnalyzerTab inherits Rectangle {
 
                         Text {
                             text: root.result.risk-level == "MALICIOUS" ? I18n.t4("🚨 NGUY HIỂM", "🚨 MALICIOUS", "🚨 极高风险", "🚨 ВРЕДОНОСНО") :
-                                  root.result.risk-level == "SUSPICIOUS" ? I18n.t4("⚠️ NGHI VẤN", "⚠️ SUSPICIOUS", "⚠️ 可疑威胁", "⚠️ ПОДОЗРИТЕЛЬНО") :
+                                  root.result.risk-level == "SUSPICIOUS" ? I18n.t4("⚠ NGHI VẤN", "⚠ SUSPICIOUS", "⚠ 可疑威胁", "⚠ ПОДОЗРИТЕЛЬНО") :
                                   I18n.t4("✅ AN TOÀN", "✅ SAFE", "✅ 安全正常", "✅ БЕЗОПАСНО");
                             font-size: 16px;
                             font-weight: 800;
@@ -450,7 +461,6 @@ export component FileAnalyzerTab inherits Rectangle {
                     padding-left: 12px;
                     padding-right: 12px;
                     spacing: 12px;
-                    alignment: center;
 
                     Text {
                         text: "📁 " + root.result.file-name;
@@ -458,10 +468,9 @@ export component FileAnalyzerTab inherits Rectangle {
                         font-weight: 700;
                         color: Theme.text-primary;
                         overflow: elide;
-                        min-width: 180px;
+                        min-width: 140px;
+                        vertical-alignment: center;
                     }
-
-                    Rectangle { horizontal-stretch: 1; }
 
                     Text {
                         text: "SHA256: " + root.result.sha256;
@@ -469,28 +478,15 @@ export component FileAnalyzerTab inherits Rectangle {
                         font-family: "Consolas";
                         color: Theme.text-muted;
                         overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
                     }
 
-                    Button {
-                        text: "MD5";
-                        clicked => { root.copy-file-hash("md5"); }
-                    }
-                    Button {
-                        text: "SHA1";
-                        clicked => { root.copy-file-hash("sha1"); }
-                    }
-                    Button {
-                        text: "SHA256";
-                        clicked => { root.copy-file-hash("sha256"); }
-                    }
-                    Button {
-                        text: I18n.t4("💾 Báo cáo", "💾 Report", "💾 报告", "💾 Отчёт");
-                        clicked => { root.export-file-report(); }
-                    }
-                    Button {
-                        text: I18n.t4("📂 Mở vị trí", "📂 Reveal", "📂 打开位置", "📂 Показать");
-                        clicked => { root.open-file-location(); }
-                    }
+                    VerticalLayout { horizontal-stretch: 0; alignment: center; Button { text: "MD5"; clicked => { root.copy-file-hash("md5"); } } }
+                    VerticalLayout { horizontal-stretch: 0; alignment: center; Button { text: "SHA1"; clicked => { root.copy-file-hash("sha1"); } } }
+                    VerticalLayout { horizontal-stretch: 0; alignment: center; Button { text: "SHA256"; clicked => { root.copy-file-hash("sha256"); } } }
+                    VerticalLayout { horizontal-stretch: 0; alignment: center; Button { text: I18n.t4("💾 Báo cáo", "💾 Report", "💾 报告", "💾 Отчёт"); clicked => { root.export-file-report(); } } }
+                    VerticalLayout { horizontal-stretch: 0; alignment: center; Button { text: I18n.t4("📂 Mở vị trí", "📂 Reveal", "📂 打开位置", "📂 Показать"); clicked => { root.open-file-location(); } } }
                 }
             }
 
@@ -519,6 +515,7 @@ export component FileAnalyzerTab inherits Rectangle {
                         font-weight: 700;
                         color: Theme.success;
                         horizontal-alignment: center;
+                        wrap: word-wrap;
                     }
 
                     Text {
@@ -551,7 +548,6 @@ export component FileAnalyzerTab inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 10px;
-                    alignment: center;
 
                     VerticalLayout {
                         horizontal-stretch: 1;
@@ -559,7 +555,7 @@ export component FileAnalyzerTab inherits Rectangle {
                         spacing: 2px;
 
                         Text {
-                            text: I18n.t4("🗂️ QUÉT VỊ TRÍ CHỈ ĐỊNH", "🗂️ LOCATION / DRIVE SCAN", "🗂️ 指定位置扫描", "🗂️ СКАНИРОВАНИЕ ПОЛОЖЕНИЯ");
+                            text: I18n.t4("📁 QUÉT VỊ TRÍ CHỈ ĐỊNH", "📁 LOCATION / DRIVE SCAN", "📁 指定位置扫描", "📁 СКАНИРОВАНИЕ ПОЛОЖЕНИЯ");
                             font-size: 13px;
                             font-weight: 800;
                             color: Theme.warning;
@@ -569,19 +565,25 @@ export component FileAnalyzerTab inherits Rectangle {
                             text: I18n.t4("Quét tĩnh toàn bộ thư mục/ổ đĩa • Chỉ cảnh báo, KHÔNG xoá cách ly • Phân tích 8 MB đầu mỗi tệp", "Static scan of a folder or drive • Alert only, does NOT delete or quarantine • Analyses first 8 MB of each file", "静态扫描文件夹或磁盘 • 仅告警，不删除不隔离 • 每个文件分析前 8 MB", "Статическое сканирование папки или диска • Только оповещение, не удаляет и не изолирует • Анализ первых 8 МБ файла");
                             font-size: 10px;
                             color: Theme.text-secondary;
+                            wrap: word-wrap;
                         }
                     }
 
                     // Track 5: spinner quay cạnh nút khi đang quét vị trí (giữ nguyên chuỗi i18n)
                     if root.location-busy : VerticalLayout {
+                        horizontal-stretch: 0;
                         alignment: center;
                         Spinner { size: 13px; glyph-color: Theme.accent; }
                     }
 
-                    Button {
-                        text: root.location-busy ? I18n.t4("⏳ Đang quét...", "⏳ Scanning...", "⏳ 扫描中...", "⏳ Сканирование...") : I18n.t4("📂 Chọn thư mục / ổ đĩa", "📂 Pick folder / drive", "📂 选择文件夹/磁盘", "📂 Выбрать папку / диск");
-                        enabled: !root.location-busy;
-                        clicked => { root.pick-folder-and-scan(); }
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Button {
+                            text: root.location-busy ? I18n.t4("⏳ Đang quét...", "⏳ Scanning...", "⏳ 扫描中...", "⏳ Сканирование...") : I18n.t4("📂 Chọn thư mục / ổ đĩa", "📂 Pick folder / drive", "📂 选择文件夹/磁盘", "📂 Выбрать папку / диск");
+                            enabled: !root.location-busy;
+                            clicked => { root.pick-folder-and-scan(); }
+                        }
                     }
 
                     if root.location-busy : Button {

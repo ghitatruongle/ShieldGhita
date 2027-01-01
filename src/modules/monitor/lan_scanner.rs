@@ -10,6 +10,7 @@ use tracing::info;
 use super::port_scanner::{self, OpenPort, PortRisk};
 use crate::modules::i18n;
 
+#[allow(dead_code)]
 const MAX_ARP_TABLE_ENTRIES: usize = 4096;
 
 #[derive(Deserialize)]
@@ -20,17 +21,31 @@ struct AdapterIpv4 {
 }
 
 fn read_adapter_ipv4() -> Vec<AdapterIpv4> {
-    let script = "@(Get-NetIPConfiguration -ErrorAction Stop | ForEach-Object { $g = @($_.IPv4DefaultGateway.NextHop)[0]; foreach ($a in $_.IPv4Address) { [pscustomobject]@{ address=$a.IPAddress; prefix=$a.PrefixLength; gateway=if ($g) { [string]$g } else { $null } } } }) | ConvertTo-Json -Compress";
-    let Ok(output) = crate::modules::system::silent_command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    serde_json::from_slice(&output.stdout).unwrap_or_default()
+    crate::modules::system::win32_net::list_active_adapters()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| {
+            matches!(
+                a.kind,
+                crate::modules::system::win32_net::AdapterKind::Primary
+                    | crate::modules::system::win32_net::AdapterKind::SecondaryLan
+                    | crate::modules::system::win32_net::AdapterKind::Hotspot
+            )
+        })
+        .flat_map(|a| {
+            let gw = a.gateways.iter().find_map(|g| match g {
+                IpAddr::V4(v4) => Some(*v4),
+                IpAddr::V6(_) => None,
+            });
+            a.ipv4_addrs
+                .into_iter()
+                .map(move |(address, prefix)| AdapterIpv4 {
+                    address,
+                    prefix,
+                    gateway: gw,
+                })
+        })
+        .collect()
 }
 
 fn bounded_subnet_hosts(local: Ipv4Addr, prefix: u8, cap: usize) -> Vec<Ipv4Addr> {
@@ -59,6 +74,7 @@ fn bounded_subnet_hosts(local: Ipv4Addr, prefix: u8, cap: usize) -> Vec<Ipv4Addr
         .collect()
 }
 
+#[allow(dead_code)]
 fn parse_arp_table(text: &str, limit: usize) -> (Vec<(String, String)>, usize) {
     let mut entries = Vec::new();
     let mut skipped = 0;
@@ -251,6 +267,7 @@ impl LanScanner {
         *self.is_scanning.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[allow(dead_code)]
     pub fn confidence_score(
         vendor_known: bool,
         has_tcp_service: bool,
@@ -336,9 +353,9 @@ impl LanScanner {
                         .to_string()
                     } else if *blocked > 10 {
                         i18n::tr(
-                            "🛡️ An toàn (Đã lọc quảng cáo)",
-                            "🛡️ Safe (Ads filtered)",
-                            "🛡️ 安全 (已过滤广告)",
+                            "🛡 An toàn (Đã lọc quảng cáo)",
+                            "🛡 Safe (Ads filtered)",
+                            "🛡 安全 (已过滤广告)",
                         )
                         .to_string()
                     } else {
@@ -451,17 +468,17 @@ impl LanScanner {
             (
                 9100,
                 i18n::tr(
-                    "🖨️ Máy in mạng (Printer - RAW/JetDirect)",
-                    "🖨️ Network Printer (RAW/JetDirect)",
-                    "🖨️ 网络打印机 (Printer - RAW/JetDirect)",
+                    "🖨 Máy in mạng (Printer - RAW/JetDirect)",
+                    "🖨 Network Printer (RAW/JetDirect)",
+                    "🖨 网络打印机 (Printer - RAW/JetDirect)",
                 ),
             ),
             (
                 631,
                 i18n::tr(
-                    "🖨️ Máy in mạng (Printer - IPP)",
-                    "🖨️ Network Printer (IPP)",
-                    "🖨️ 网络打印机 (Printer - IPP)",
+                    "🖨 Máy in mạng (Printer - IPP)",
+                    "🖨 Network Printer (IPP)",
+                    "🖨 网络打印机 (Printer - IPP)",
                 ),
             ),
             (
@@ -515,9 +532,9 @@ impl LanScanner {
             (
                 22,
                 i18n::tr(
-                    "🖥️ Máy chủ / Server (Linux/Mac)",
-                    "🖥️ Computer / Server (Linux/Mac)",
-                    "🖥️ 电脑 / 服务器 (Server - Linux/Mac)",
+                    "🖥 Máy chủ / Server (Linux/Mac)",
+                    "🖥 Computer / Server (Linux/Mac)",
+                    "🖥 电脑 / 服务器 (Server - Linux/Mac)",
                 ),
             ),
             (
@@ -661,9 +678,9 @@ impl LanScanner {
             } else if st.contains("Printer") {
                 return (
                     i18n::tr(
-                        "🖨️ Máy in mạng (Printer)",
-                        "🖨️ Network Printer",
-                        "🖨️ 网络打印机",
+                        "🖨 Máy in mạng (Printer)",
+                        "🖨 Network Printer",
+                        "🖨 网络打印机",
                     ),
                     "PRINTER",
                 );
@@ -732,7 +749,7 @@ impl LanScanner {
                 return (i18n::tr("📺 Smart TV", "📺 Smart TV", "📺 智能电视"), "TV");
             } else if lower.contains("print") {
                 return (
-                    i18n::tr("🖨️ Máy in mạng", "🖨️ Network Printer", "🖨️ 网络打印机"),
+                    i18n::tr("🖨 Máy in mạng", "🖨 Network Printer", "🖨 网络打印机"),
                     "PRINTER",
                 );
             }
@@ -935,31 +952,33 @@ impl LanScanner {
         let adapters = tokio::task::spawn_blocking(read_adapter_ipv4)
             .await
             .unwrap_or_default();
-        if let Some(local_ip) = local_ip_opt {
-            let targets = adapters
-                .iter()
-                .find(|a| a.address == local_ip)
-                .map(|a| bounded_subnet_hosts(local_ip, a.prefix, 254))
-                .unwrap_or_default();
-            // Spawn all 253 probes immediately; each task acquires the
-            // semaphore *inside* so the loop never blocks serially. Use
-            // tokio::spawn (not spawn_blocking per IP) — SendARP is a short
-            // FFI call, and the blocking pool would be exhausted by 253
-            // simultaneous blocking tasks.
+        let mut targets_set = std::collections::BTreeSet::new();
+        let local_ips: HashSet<Ipv4Addr> = adapters.iter().map(|a| a.address).collect();
+        for adapter in &adapters {
+            for host in
+                super::lan_fusion::expand_subnet_targets(adapter.address, adapter.prefix, 1024)
+            {
+                if !local_ips.contains(&host) {
+                    targets_set.insert(host);
+                }
+            }
+        }
+        if targets_set.is_empty() {
+            if let Some(local_ip) = local_ip_opt {
+                for host in bounded_subnet_hosts(local_ip, 24, 254) {
+                    targets_set.insert(host);
+                }
+            }
+        }
+        {
             let arp_semaphore = Arc::new(tokio::sync::Semaphore::new(64));
             let mut join_set = tokio::task::JoinSet::new();
-
-            for target_ip in targets {
-                if target_ip == local_ip {
-                    continue;
-                }
+            for target_ip in targets_set {
                 let sem = arp_semaphore.clone();
                 join_set.spawn(async move {
                     let Ok(_permit) = sem.acquire_owned().await else {
                         return (target_ip.to_string(), None);
                     };
-                    // Offload the blocking SendARP call without occupying a
-                    // blocking-pool thread while waiting for the permit.
                     let mac_res = tokio::task::spawn_blocking(move || {
                         crate::modules::system::win32_net::send_arp_probe(target_ip)
                     })
@@ -969,7 +988,6 @@ impl LanScanner {
                     (target_ip.to_string(), mac_res)
                 });
             }
-
             while let Some(res) = join_set.join_next().await {
                 if let Ok((ip_str, Some(mac_str))) = res {
                     discovered_map.insert(ip_str, mac_str);
@@ -977,23 +995,19 @@ impl LanScanner {
             }
         }
 
-        if let Ok(Ok(output)) = tokio::task::spawn_blocking(|| {
-            crate::modules::system::silent_command("arp")
-                .arg("-a")
-                .output()
-        })
-        .await
+        if let Ok(Ok(neighbors)) =
+            tokio::task::spawn_blocking(crate::modules::system::win32_net::read_ip_net_table).await
         {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let (entries, skipped) = parse_arp_table(&stdout, MAX_ARP_TABLE_ENTRIES);
-            for (ip, mac) in entries {
-                discovered_map.entry(ip).or_insert(mac);
-            }
-            if skipped > 0 {
-                info!(
-                    "ARP table: accepted entries, skipped {} malformed/non-unicast lines",
-                    skipped
-                );
+            for nb in neighbors {
+                if nb.ip.is_multicast() || nb.ip.is_unspecified() || nb.ip.is_loopback() {
+                    continue;
+                }
+                if let IpAddr::V4(v4) = nb.ip {
+                    if v4.is_broadcast() {
+                        continue;
+                    }
+                }
+                discovered_map.entry(nb.ip.to_string()).or_insert(nb.mac);
             }
         }
 
@@ -1101,15 +1115,31 @@ impl LanScanner {
 
                 let has_mdns = hint.as_ref().map(|h| h.source == "mDNS").unwrap_or(false);
                 let has_ssdp = hint.as_ref().map(|h| h.source == "SSDP").unwrap_or(false);
-                let confidence = Self::confidence_score(
-                    vendor_known,
-                    service_type.is_some(),
-                    hostname.is_some(),
-                    has_mdns,
-                    has_ssdp,
-                );
-
+                let has_wsd = hint.as_ref().map(|h| h.source == "WSD").unwrap_or(false);
+                let has_llmnr = hint.as_ref().map(|h| h.source == "LLMNR").unwrap_or(false);
                 let classify_hint = hint.as_ref().and_then(|h| h.keyword).or(service_type);
+                let confidence = super::lan_fusion::EvidenceFusionEngine::score(
+                    &super::lan_fusion::DeviceEvidence {
+                        has_l2_neighbor: true,
+                        vendor_known,
+                        vendor_is_virtual: vendor_raw.contains("Docker")
+                            || vendor_raw.contains("VMware")
+                            || vendor_raw.contains("VirtualBox")
+                            || vendor_raw.contains("Hyper-V"),
+                        vendor_is_private_mac: vendor_raw.contains(vendor_private_mac),
+                        has_hostname: hostname.is_some(),
+                        has_mdns,
+                        has_ssdp,
+                        has_wsd,
+                        has_llmnr,
+                        has_tcp_banner: service_type.is_some(),
+                        oui_conflicts_with_l7:
+                            super::lan_fusion::EvidenceFusionEngine::detect_oui_l7_conflict(
+                                &vendor_raw,
+                                classify_hint,
+                            ),
+                    },
+                );
 
                 let (device_label, _) =
                     Self::classify_final(&ip, &vendor_raw, classify_hint, hostname.as_deref());

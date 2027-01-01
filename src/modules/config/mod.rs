@@ -398,35 +398,16 @@ impl AppConfig {
         let exe_path =
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from("shield_ghita.exe"));
         let exe_str = exe_path.to_string_lossy().to_string();
-
-        let mut cmd = std::process::Command::new("reg");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
         if enable {
-            cmd.args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
+            let _ = crate::modules::system::win32_reg::reg_write_string(
+                key,
                 "ShieldGhita",
-                "/t",
-                "REG_SZ",
-                "/d",
                 &format!("\"{}\" --autostart", exe_str),
-                "/f",
-            ]);
+            );
         } else {
-            cmd.args([
-                "delete",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "ShieldGhita",
-                "/f",
-            ]);
+            let _ = crate::modules::system::win32_reg::reg_delete_value(key, "ShieldGhita");
         }
-        let _ = cmd.output();
     }
 }
 

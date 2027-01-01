@@ -1,9 +1,11 @@
-pub mod dns_manager;
+pub mod dns;
+pub use dns as dns_manager;
 pub mod self_defense;
 pub mod single_instance;
+pub mod win32_acl;
 pub mod win32_net;
+pub mod win32_reg;
 
-pub use dns_manager::*;
 pub use self_defense::*;
 pub use single_instance::*;
 

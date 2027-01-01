@@ -1,0 +1,17 @@
+export global AdminState {
+}
+
+export component AdminDomainView inherits Rectangle {
+    in-out property <string> host-lan-ip;
+    callback export-config-backup();
+    callback import-config-backup();
+    width: 0px;
+    height: 0px;
+    visible: false;
+}
+
+export component AdminModalsHost inherits Rectangle {
+    width: 0px;
+    height: 0px;
+    visible: false;
+}

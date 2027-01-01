@@ -5,22 +5,84 @@ use serde::{Deserialize, Serialize};
 const UPDATE_STALE_DAYS: i64 = 90;
 const MAX_AUTORUN_LIST: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Severity {
+    pub fn from_code(raw: &str) -> Self {
+        let upper = raw.to_ascii_uppercase();
+        if upper.contains("CRIT") || raw.contains("NGHIÊM TRỌNG") || raw.contains("严重") {
+            Self::Critical
+        } else if upper.contains("HIGH") || raw.contains("CAO") || raw.contains("高") {
+            Self::High
+        } else if upper.contains("MED") || raw.contains("TRUNG BÌNH") || raw.contains("中") {
+            Self::Medium
+        } else if upper.contains("LOW") || raw.contains("THẤP") || raw.contains("低") {
+            Self::Low
+        } else {
+            Self::Info
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Critical => "CRITICAL",
+            Self::High => "HIGH",
+            Self::Medium => "MEDIUM",
+            Self::Low => "LOW",
+            Self::Info => "INFO",
+        }
+    }
+
+    pub fn localized(self) -> String {
+        match self {
+            Self::Critical => tr4("NGHIÊM TRỌNG", "CRITICAL", "严重", "КРИТИЧНО"),
+            Self::High => tr4("CAO", "HIGH", "高", "ВЫСОКИЙ"),
+            Self::Medium => tr4("TRUNG BÌNH", "MEDIUM", "中", "СРЕДНИЙ"),
+            Self::Low => tr4("THẤP", "LOW", "低", "НИЗКИЙ"),
+            Self::Info => tr4("THÔNG TIN", "INFO", "信息", "ИНФО"),
+        }
+        .to_string()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VulnFinding {
     pub check_id: String,
     pub severity: String,
+    #[serde(default)]
+    pub severity_enum: Option<Severity>,
     pub title: String,
     pub detail: String,
     pub recommendation: String,
 }
 
+#[cfg(test)]
 fn severity_label(severity: &str) -> String {
-    match severity {
-        "CRITICAL" => tr4("NGHIÊM TRỌNG", "CRITICAL", "严重", "КРИТИЧНО").to_string(),
-        "HIGH" => tr4("CAO", "HIGH", "高", "ВЫСОКИЙ").to_string(),
-        "MEDIUM" => tr4("TRUNG BÌNH", "MEDIUM", "中", "СРЕДНИЙ").to_string(),
-        "LOW" => tr4("THẤP", "LOW", "低", "НИЗКИЙ").to_string(),
-        other => other.to_string(),
+    let upper = severity.to_ascii_uppercase();
+    if upper.contains("CRIT")
+        || upper.contains("HIGH")
+        || upper.contains("MED")
+        || upper.contains("LOW")
+        || upper == "INFO"
+        || severity.contains("NGHIÊM TRỌNG")
+        || severity.contains("CAO")
+        || severity.contains("TRUNG BÌNH")
+        || severity.contains("THẤP")
+        || severity.contains("严重")
+        || severity.contains("高")
+        || severity.contains("中")
+        || severity.contains("低")
+    {
+        Severity::from_code(severity).localized()
+    } else {
+        severity.to_string()
     }
 }
 
@@ -31,9 +93,11 @@ pub(crate) fn finding(
     detail_vi: (&'static str, &'static str, &'static str, &'static str),
     rec_vi: (&'static str, &'static str, &'static str, &'static str),
 ) -> VulnFinding {
+    let sev = Severity::from_code(severity);
     VulnFinding {
         check_id: check_id.to_string(),
-        severity: severity_label(severity),
+        severity: sev.localized(),
+        severity_enum: Some(sev),
         title: tr4(title_vi.0, title_vi.1, title_vi.2, title_vi.3).to_string(),
         detail: tr4(detail_vi.0, detail_vi.1, detail_vi.2, detail_vi.3).to_string(),
         recommendation: tr4(rec_vi.0, rec_vi.1, rec_vi.2, rec_vi.3).to_string(),
@@ -47,9 +111,11 @@ pub(crate) fn dynamic_finding(
     detail: String,
     recommendation: String,
 ) -> VulnFinding {
+    let sev = Severity::from_code(severity);
     VulnFinding {
         check_id: check_id.to_string(),
-        severity: severity_label(severity),
+        severity: sev.localized(),
+        severity_enum: Some(sev),
         title,
         detail,
         recommendation,
@@ -226,6 +292,11 @@ pub fn audit_local() -> Vec<VulnFinding> {
         audit_update_age(&mut findings);
         audit_autoruns(&mut findings);
         audit_lsa(&mut findings);
+        audit_smb_signing(&mut findings);
+        audit_llmnr_netbios(&mut findings);
+        audit_print_spooler(&mut findings);
+        audit_winrm(&mut findings);
+        audit_unquoted_service_paths(&mut findings);
     }
     #[cfg(not(windows))]
     {
@@ -492,14 +563,15 @@ fn audit_autoruns(findings: &mut Vec<VulnFinding>) {
         "AUTORUNS_REVIEW",
         "MEDIUM",
         format!(
-            "{} {}",
+            "{} {} {}",
             tr4(
                 "Danh sách tự khởi động có",
                 "Startup list has",
                 "启动项有",
                 "Автозапуск содержит"
             ),
-            names.len()
+            names.len(),
+            tr4("mục", "entries", "项", "записей")
         ),
         format!(
             "{}: {}{}",
@@ -535,7 +607,7 @@ fn audit_lsa(findings: &mut Vec<VulnFinding>) {
                 "LSA не работает в защищённом режиме (PPL)",
             ),
             (
-                "Không bật PPL, mật khẩu Windows dễ bị trích xuất từ bộ nhớ bởi công cụdump credential.",
+                "Không bật PPL, mật khẩu Windows dễ bị trích xuất từ bộ nhớ bởi công cụ dump credential.",
                 "Without PPL, Windows credentials are easier to dump from memory.",
                 "未启用 PPL 时，Windows 凭据更容易从内存中被提取。",
                 "Без PPL пароли Windows легче извлечь из памяти.",
@@ -571,6 +643,235 @@ fn audit_lsa(findings: &mut Vec<VulnFinding>) {
                 "为所有账户设置密码；启用“限制空密码本地账户网络登录”。",
                 "Задайте пароли всем учётным записям; включите политику ограничения пустых паролей.",
             ),
+        ));
+    }
+}
+
+fn is_unquoted_vulnerable_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('"') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with(r"\??\")
+        || lower.starts_with(r"c:\windows\")
+        || lower.starts_with(r"\systemroot\")
+        || lower.starts_with("system32\\")
+        || lower.ends_with(".sys")
+        || lower.contains(".sys ")
+    {
+        return false;
+    }
+    let Some(exe_pos) = lower.find(".exe") else {
+        return false;
+    };
+    trimmed[..exe_pos + 4].contains(' ')
+}
+
+#[cfg(windows)]
+fn audit_smb_signing(findings: &mut Vec<VulnFinding>) {
+    let req = registry::read_dword(SMB1_KEY, "RequireSecuritySignature");
+    if req != Some(1) {
+        findings.push(finding(
+            "SMB_SIGNING_OFF",
+            "MEDIUM",
+            (
+                "SMB Signing chưa bắt buộc",
+                "SMB signing is not required",
+                "SMB 签名未强制启用",
+                "Подпись SMB не требуется",
+            ),
+            (
+                "RequireSecuritySignature != 1 khiến kết nối SMB dễ bị tấn công relay trong LAN.",
+                "RequireSecuritySignature != 1 exposes SMB sessions to LAN relay attacks.",
+                "RequireSecuritySignature != 1 会使 SMB 会话面临局域网中继攻击风险。",
+                "RequireSecuritySignature != 1 делает SMB уязвимым к relay-атакам в LAN.",
+            ),
+            (
+                "Bật RequireSecuritySignature = 1 trên LanmanServer\\Parameters.",
+                "Set RequireSecuritySignature = 1 under LanmanServer\\Parameters.",
+                "在 LanmanServer\\Parameters 下设置 RequireSecuritySignature = 1。",
+                "Установите RequireSecuritySignature = 1 в LanmanServer\\Parameters.",
+            ),
+        ));
+    }
+}
+
+#[cfg(windows)]
+fn audit_llmnr_netbios(findings: &mut Vec<VulnFinding>) {
+    let llmnr_off = registry::read_dword(
+        r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",
+        "EnableMulticast",
+    ) == Some(0)
+        || registry::read_dword(
+            r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",
+            "DisableMulticast",
+        ) == Some(1);
+    if !llmnr_off {
+        findings.push(finding(
+            "LLMNR_ENABLED",
+            "MEDIUM",
+            (
+                "LLMNR đang bật mặc định",
+                "LLMNR multicast name resolution is enabled",
+                "LLMNR 多播名称解析已启用",
+                "LLMNR включён по умолчанию",
+            ),
+            (
+                "Kẻ tấn công trong LAN có thể giả mạo LLMNR/NBT-NS để bắt hash NTLM.",
+                "LAN attackers can poison LLMNR/NBT-NS responses to capture NTLM hashes.",
+                "局域网攻击者可欺骗 LLMNR/NBT-NS 响应以捕获 NTLM 哈希。",
+                "Злоумышленник в LAN может подменять LLMNR/NBT-NS для захвата NTLM-хэшей.",
+            ),
+            (
+                "Tắt LLMNR qua tab Gia cố (Hardening) hoặc Group Policy.",
+                "Disable LLMNR from the Hardening tab or via Group Policy.",
+                "通过“加固”选项卡或组策略禁用 LLMNR。",
+                "Отключите LLMNR на вкладке «Укрепление» или через групповую политику.",
+            ),
+        ));
+    }
+    let netbt_key = r"SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces";
+    let mut netbios_on = false;
+    for sub in registry::enum_subkeys(
+        windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        netbt_key,
+    ) {
+        let full = format!("{netbt_key}\\{sub}");
+        if matches!(
+            registry::read_dword(&full, "NetbiosOptions"),
+            Some(0) | Some(1)
+        ) {
+            netbios_on = true;
+            break;
+        }
+    }
+    if netbios_on {
+        findings.push(finding(
+            "NETBIOS_ENABLED",
+            "LOW",
+            (
+                "NetBIOS over TCP/IP còn bật trên giao diện mạng",
+                "NetBIOS over TCP/IP is enabled on one or more interfaces",
+                "部分网络接口仍启用 NetBIOS over TCP/IP",
+                "NetBIOS over TCP/IP включён на сетевых интерфейсах",
+            ),
+            (
+                "NetBIOS cũ mở rộng bề mặt spoof tên miền và thu thập thông tin nội bộ.",
+                "Legacy NetBIOS enlarges LAN name-poisoning and enumeration exposure.",
+                "旧版 NetBIOS 增大局域网名称欺骗与信息收集风险。",
+                "Устаревший NetBIOS расширяет поверхность атак в LAN.",
+            ),
+            (
+                "Đặt NetbiosOptions = 2 trên các giao diện không cần thiết.",
+                "Set NetbiosOptions = 2 on interfaces where NetBIOS is not required.",
+                "在不需要的接口上设置 NetbiosOptions = 2。",
+                "Задайте NetbiosOptions = 2 на ненужных интерфейсах.",
+            ),
+        ));
+    }
+}
+
+#[cfg(windows)]
+fn audit_print_spooler(findings: &mut Vec<VulnFinding>) {
+    if registry::read_dword(r"SYSTEM\CurrentControlSet\Services\Spooler", "Start") == Some(2) {
+        findings.push(finding(
+            "PRINT_SPOOLER_AUTO",
+            "LOW",
+            (
+                "Dịch vụ Print Spooler đang tự động chạy",
+                "Print Spooler service is set to Automatic",
+                "Print Spooler 服务设置为自动启动",
+                "Служба Print Spooler запускается автоматически",
+            ),
+            (
+                "Nếu máy không dùng máy in, tắt Spooler giúp giảm bề mặt tấn công (PrintNightmare).",
+                "On machines without printers, disabling Spooler reduces exposure (PrintNightmare class).",
+                "在不使用打印机的机器上禁用 Spooler 可缩小攻击面。",
+                "Если принтер не нужен, отключение Spooler снижает риск.",
+            ),
+            (
+                "Chuyển Spooler sang Disabled nếu bạn không in ấn.",
+                "Set Spooler Startup type to Disabled if printing is unused.",
+                "若无需打印，请将 Spooler 设为禁用。",
+                "Отключите Spooler, если печать не используется.",
+            ),
+        ));
+    }
+}
+
+#[cfg(windows)]
+fn audit_winrm(findings: &mut Vec<VulnFinding>) {
+    if registry::read_dword(r"SYSTEM\CurrentControlSet\Services\WinRM", "Start") == Some(2) {
+        findings.push(finding(
+            "WINRM_AUTO",
+            "MEDIUM",
+            (
+                "Dịch vụ WinRM đang bật tự khởi động",
+                "WinRM remote management service is set to Automatic",
+                "WinRM 远程管理服务设置为自动启动",
+                "Служба WinRM запускается автоматически",
+            ),
+            (
+                "WinRM (5985/5986) cho phép thực thi lệnh từ xa nếu thông tin đăng nhập bị lộ.",
+                "WinRM (5985/5986) enables remote shell execution if credentials leak.",
+                "若凭据泄露，WinRM (5985/5986) 可导致远程命令执行。",
+                "WinRM (5985/5986) допускает удалённое выполнение команд при утечке паролей.",
+            ),
+            (
+                "Tắt WinRM nếu không quản trị từ xa hoặc giới hạn firewall chỉ IP tin cậy.",
+                "Disable WinRM if unused or restrict firewall rules to trusted IPs.",
+                "不使用时禁用 WinRM，或限制防火墙仅允许受信任 IP。",
+                "Отключите WinRM или ограничьте правила брандмауэра доверенными IP.",
+            ),
+        ));
+    }
+}
+
+#[cfg(windows)]
+fn audit_unquoted_service_paths(findings: &mut Vec<VulnFinding>) {
+    let root_key = r"SYSTEM\CurrentControlSet\Services";
+    let mut hits = Vec::new();
+    for svc in registry::enum_subkeys(
+        windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        root_key,
+    ) {
+        let key = format!("{root_key}\\{svc}");
+        let svc_type = registry::read_dword(&key, "Type");
+        if matches!(svc_type, Some(t) if (t & 0x30) == 0) {
+            continue;
+        }
+        if let Some(image) = registry::read_string(&key, "ImagePath") {
+            if is_unquoted_vulnerable_path(&image) {
+                hits.push(format!("{svc}: {image}"));
+                if hits.len() >= 8 {
+                    break;
+                }
+            }
+        }
+    }
+    if !hits.is_empty() {
+        findings.push(dynamic_finding(
+            "UNQUOTED_SERVICE_PATH",
+            "MEDIUM",
+            format!(
+                "{} ({})",
+                tr4(
+                    "Phát hiện đường dẫn service không bọc ngoặc kép",
+                    "Unquoted service paths detected",
+                    "发现未加引号的服务路径",
+                    "Обнаружены пути служб без кавычек"
+                ),
+                hits.len()
+            ),
+            hits.join(" | "),
+            tr4(
+                "Bọc ngoặc kép quanh đường dẫn .exe trong ImagePath của dịch vụ.",
+                "Wrap executable paths containing spaces in double quotes.",
+                "为包含空格的可执行文件路径加上双引号。",
+                "Заключите пути с пробелами в двойные кавычки.",
+            )
+            .to_string(),
         ));
     }
 }
@@ -756,5 +1057,28 @@ mod tests {
         assert_ne!(VI, EN);
         assert_ne!(EN, ZH);
         assert_ne!(ZH, RU);
+    }
+
+    #[test]
+    fn test_unquoted_service_path_detection() {
+        assert!(is_unquoted_vulnerable_path(
+            r"C:\Program Files\My App\svc.exe -run"
+        ));
+        assert!(!is_unquoted_vulnerable_path(
+            r#""C:\Program Files\My App\svc.exe" -run"#
+        ));
+        assert!(!is_unquoted_vulnerable_path(
+            r"C:\Windows\System32\svchost.exe -k netsvcs"
+        ));
+        assert!(!is_unquoted_vulnerable_path(r"C:\Vendor\svc.exe -run"));
+        assert!(!is_unquoted_vulnerable_path(
+            r"\??\C:\Program Files\MuMuVMMVbox\LoadedDrivers\MuMuVMMDrv.sys"
+        ));
+        assert!(!is_unquoted_vulnerable_path(
+            r"\??\C:\Program Files\Proton\VPN\v5.1.9\Resources\ProtonVPN.CalloutDriver.sys"
+        ));
+        assert!(!is_unquoted_vulnerable_path(
+            r"C:\Program Files\Vendor\driver.sys"
+        ));
     }
 }
